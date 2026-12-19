@@ -1,14 +1,10 @@
 import { router, useFocusEffect } from 'expo-router';
-import { useCallback, useMemo, useState, type ReactNode } from 'react';
+import { useCallback, useState, type ReactNode } from 'react';
 import {
   ActivityIndicator,
-  KeyboardAvoidingView,
-  Platform,
-  Pressable,
   ScrollView,
   StyleSheet,
   Text,
-  TextInput,
   View,
 } from 'react-native';
 
@@ -17,15 +13,10 @@ import { PrimaryButton } from '@/components/ui/PrimaryButton';
 import { ScreenHeader } from '@/components/ui/ScreenHeader';
 import { ScreenScaffold } from '@/components/ui/ScreenScaffold';
 import { BORDER_RADIUS, FONT_SIZES, FONT_WEIGHTS, ICON_SIZES, SIZES, SPACING, type ThemeColors } from '@/constants/theme';
-import {
-  DAILY_REVIEW_PRESET_COUNTS,
-  DEFAULT_DAILY_REVIEW_COUNT,
-  ESTIMATED_SECONDS_PER_CARD,
-  MIN_DAILY_REVIEW_COUNT,
-} from '@/features/review/constants';
-import { parseReviewCount } from '@/features/review/schemas/reviewSchema';
+import { ANKI_CONFIG, ESTIMATED_SECONDS_PER_CARD } from '@/features/review/constants';
 import { toReviewErrorMessage } from '@/features/review/services/reviewErrors';
-import { getReviewHomeState, startDailyReview } from '@/features/review/services/reviewService';
+import { getReviewOverview } from '@/features/review/services/reviewService';
+import type { ReviewOverview } from '@/features/review/types';
 import { createShadow } from '@/helpers/styleHelpers';
 import { commonStyles } from '@/styles/commonStyles';
 import { useTheme } from '@/theme/useTheme';
@@ -48,137 +39,52 @@ const HOW_IT_WORKS: { icon: AppIconName; title: string; body: string }[] = [
   {
     icon: 'checkmarkCircle',
     title: 'Rate yourself',
-    body: 'Reviewed words unlock for quizzes.',
+    body: 'Choose Again, Hard, Good or Easy. Each button shows when the word will come back.',
+  },
+  {
+    icon: 'calendar',
+    title: 'Come back when words are due',
+    body: `Words you know well return less often. You get up to ${ANKI_CONFIG.newCardsPerDay} new words a day.`,
   },
 ];
-
-type ResumeInfo = {
-  sessionId: string;
-  completedCount: number;
-  totalCount: number;
-};
 
 function formatEstimate(cardCount: number) {
   const minutes = Math.max(1, Math.round((cardCount * ESTIMATED_SECONDS_PER_CARD) / 60));
   return `~ ${minutes} min`;
 }
 
+function formatNextReview(days: number | null): string {
+  if (days === null) {
+    return '';
+  }
+
+  return days === 1 ? ' Your next cards are ready tomorrow.' : ` Your next cards are ready in ${days} days.`;
+}
+
 export function ReviewSetupScreen() {
   const { colors } = useTheme();
   const styles = useThemedStyles(createStyles);
 
-  const [availableCount, setAvailableCount] = useState(0);
-  const [quizEligibleCount, setQuizEligibleCount] = useState(0);
-  const [cardCountInput, setCardCountInput] = useState('');
-  const [isLoading, setIsLoading] = useState(true);
-  const [isStarting, setIsStarting] = useState(false);
+  const [overview, setOverview] = useState<ReviewOverview | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [startError, setStartError] = useState<string | null>(null);
-  const [resume, setResume] = useState<ResumeInfo | null>(null);
 
-  const loadSetupInfo = useCallback(async () => {
-    setIsLoading(true);
+  const loadOverview = useCallback(async () => {
     setLoadError(null);
 
     try {
-      const state = await getReviewHomeState();
-      setAvailableCount(state.totalVocabulary);
-      setQuizEligibleCount(state.quizEligibleCount);
-
-      const active = state.activeSession;
-      if (active) {
-        setResume({
-          sessionId: active.session.id,
-          completedCount: active.completedCount,
-          totalCount: active.session.plan.length,
-        });
-      } else {
-        setResume(null);
-        setCardCountInput(
-          state.totalVocabulary > 0
-            ? String(Math.min(DEFAULT_DAILY_REVIEW_COUNT, state.totalVocabulary))
-            : '',
-        );
-      }
+      setOverview(await getReviewOverview());
     } catch (error: unknown) {
-      setLoadError(toReviewErrorMessage(error, 'Could not load your vocabulary.'));
-    } finally {
-      setIsLoading(false);
+      setLoadError(toReviewErrorMessage(error, 'Could not load your review.'));
     }
   }, []);
 
   useFocusEffect(
     useCallback(() => {
-      void loadSetupInfo();
-    }, [loadSetupInfo]),
+      void loadOverview();
+    }, [loadOverview]),
   );
-
-  const validation = useMemo(
-    () => parseReviewCount(cardCountInput, availableCount),
-    [availableCount, cardCountInput],
-  );
-
-  const presets = useMemo(() => {
-    const presetValues: number[] = DAILY_REVIEW_PRESET_COUNTS.filter(
-      (preset) => preset < availableCount,
-    );
-    return availableCount > 0 ? [...presetValues, availableCount] : presetValues;
-  }, [availableCount]);
-
-  const currentCount = validation.ok ? validation.value : null;
-
-  const stepCount = (delta: number) => {
-    const base = Number.parseInt(cardCountInput, 10);
-    const start = Number.isFinite(base) ? base : MIN_DAILY_REVIEW_COUNT;
-    const next = Math.min(availableCount, Math.max(MIN_DAILY_REVIEW_COUNT, start + delta));
-    setCardCountInput(String(next));
-  };
-
-  const handleCountInput = (text: string) => {
-    setCardCountInput(text.replace(/[^0-9]/g, ''));
-  };
-
-  const handleContinue = () => {
-    if (!resume) {
-      return;
-    }
-
-    router.push({
-      pathname: '/review/session',
-      params: { sessionId: resume.sessionId },
-    });
-  };
-
-  const handleStart = async () => {
-    if (!validation.ok || isStarting) {
-      return;
-    }
-
-    setIsStarting(true);
-    setStartError(null);
-
-    try {
-      const session = await startDailyReview(validation.value);
-      router.push({
-        pathname: '/review/session',
-        params: { sessionId: session.session.id },
-      });
-    } catch (error: unknown) {
-      setStartError(toReviewErrorMessage(error, 'Could not start the review.'));
-    } finally {
-      setIsStarting(false);
-    }
-  };
 
   const renderBody = () => {
-    if (isLoading) {
-      return (
-        <View style={[commonStyles.grow, commonStyles.centered]}>
-          <ActivityIndicator color={colors.primary} />
-        </View>
-      );
-    }
-
     if (loadError) {
       return (
         <StateView
@@ -191,14 +97,22 @@ export function ReviewSetupScreen() {
           <PrimaryButton
             label="Try again"
             variant="secondary"
-            onPress={() => void loadSetupInfo()}
+            onPress={() => void loadOverview()}
             style={styles.stateButton}
           />
         </StateView>
       );
     }
 
-    if (availableCount === 0) {
+    if (!overview) {
+      return (
+        <View style={[commonStyles.grow, commonStyles.centered]}>
+          <ActivityIndicator color={colors.primary} />
+        </View>
+      );
+    }
+
+    if (overview.totalVocabulary === 0) {
       return (
         <StateView
           icon="book"
@@ -214,77 +128,23 @@ export function ReviewSetupScreen() {
       );
     }
 
-    if (resume) {
-      const percent =
-        resume.totalCount > 0
-          ? Math.round((resume.completedCount / resume.totalCount) * 100)
-          : 0;
-      const remaining = resume.totalCount - resume.completedCount;
+    const { counts } = overview;
+    const dueCount = counts.new + counts.learning + counts.review;
 
+    if (dueCount === 0) {
       return (
-        <>
-          <ScrollView
-            style={commonStyles.grow}
-            contentContainerStyle={styles.scrollContent}
-            showsVerticalScrollIndicator={false}
-          >
-            <View style={styles.heroCard}>
-              <Text style={styles.heroDecoration} maxFontSizeMultiplier={1} aria-hidden>
-                مراجعة
-              </Text>
-              <View style={styles.heroBadge}>
-                <Text style={styles.heroBadgeText} maxFontSizeMultiplier={MAX_FONT_SCALE}>
-                  In progress
-                </Text>
-              </View>
-              <View style={[commonStyles.row, styles.heroValueRow]}>
-                <Text style={styles.heroValue} maxFontSizeMultiplier={1.2}>
-                  {resume.completedCount}
-                </Text>
-                <Text style={styles.heroValueUnit} maxFontSizeMultiplier={MAX_FONT_SCALE}>
-                  of {resume.totalCount} cards reviewed
-                </Text>
-              </View>
-
-              <View
-                style={styles.heroTrack}
-                accessibilityRole="progressbar"
-                accessibilityValue={{ min: 0, max: 100, now: percent }}
-              >
-                <View style={[styles.heroFill, { width: `${percent}%` }]} />
-              </View>
-
-              <View style={[commonStyles.row, commonStyles.spaceBetween, styles.heroMeta]}>
-                <Text style={styles.heroMetaText} maxFontSizeMultiplier={MAX_FONT_SCALE}>
-                  {percent}% complete
-                </Text>
-                <Text style={styles.heroMetaText} maxFontSizeMultiplier={MAX_FONT_SCALE}>
-                  {remaining} left · {formatEstimate(remaining)}
-                </Text>
-              </View>
-            </View>
-
-            <Text style={styles.helperText} maxFontSizeMultiplier={MAX_FONT_SCALE}>
-              Pick up right where you left off. Your answers so far are saved, and each word
-              appears only once per session.
-            </Text>
-          </ScrollView>
-
-          <View style={styles.footer}>
-            <PrimaryButton
-              label="Continue Review"
-              onPress={handleContinue}
-              trailing={
-                <AppIcon
-                  name="arrowRight"
-                  size={ICON_SIZES.md}
-                  color={colors.textOnPrimary}
-                  weight="bold"
-                />
-              }
-            />
-          </View>
-        </>
+        <StateView
+          icon="checkmarkCircle"
+          title="All done for today"
+          body={`You have no cards left to study.${formatNextReview(overview.daysUntilNextReview)}`}
+        >
+          <PrimaryButton
+            label="Back to Home"
+            variant="secondary"
+            onPress={() => router.replace('/')}
+            style={styles.stateButton}
+          />
+        </StateView>
       );
     }
 
@@ -293,8 +153,6 @@ export function ReviewSetupScreen() {
         <ScrollView
           style={commonStyles.grow}
           contentContainerStyle={styles.scrollContent}
-          keyboardShouldPersistTaps="handled"
-          keyboardDismissMode="on-drag"
           showsVerticalScrollIndicator={false}
         >
           <View style={styles.heroCard}>
@@ -302,112 +160,19 @@ export function ReviewSetupScreen() {
               مراجعة
             </Text>
             <Text style={styles.heroLabel} maxFontSizeMultiplier={MAX_FONT_SCALE}>
-              Your collection
+              To study today
             </Text>
 
             <View style={[commonStyles.row, styles.heroStats]}>
-              <View style={styles.heroStat}>
-                <Text style={styles.heroStatValue} maxFontSizeMultiplier={1.2} numberOfLines={1}>
-                  {availableCount}
-                </Text>
-                <Text style={styles.heroStatLabel} maxFontSizeMultiplier={1.2} numberOfLines={1}>
-                  {availableCount === 1 ? 'Word' : 'Words'} available
-                </Text>
-              </View>
-              <View style={[styles.heroStat, styles.heroStatDivider]}>
-                <Text style={styles.heroStatValue} maxFontSizeMultiplier={1.2} numberOfLines={1}>
-                  {quizEligibleCount}
-                </Text>
-                <Text style={styles.heroStatLabel} maxFontSizeMultiplier={1.2} numberOfLines={1}>
-                  Ready for quiz
-                </Text>
-              </View>
+              <HeroStat label="New" value={counts.new} />
+              <HeroStat label="Learning" value={counts.learning} hasDivider />
+              <HeroStat label="Review" value={counts.review} hasDivider />
             </View>
-          </View>
 
-          {/* Card count picker */}
-          <View style={styles.card}>
-            <Text style={styles.cardTitle} maxFontSizeMultiplier={MAX_FONT_SCALE}>
-              How many cards?
+            <Text style={styles.heroMeta} maxFontSizeMultiplier={MAX_FONT_SCALE}>
+              {formatEstimate(dueCount)} · {overview.quizEligibleCount} of{' '}
+              {overview.totalVocabulary} words ready for quiz
             </Text>
-            <Text style={styles.cardSubtitle} maxFontSizeMultiplier={MAX_FONT_SCALE}>
-              Choose between {MIN_DAILY_REVIEW_COUNT} and {availableCount}.
-            </Text>
-
-            <View style={[commonStyles.row, commonStyles.alignCenter, styles.stepper]}>
-              <StepperButton
-                icon="minus"
-                label="Decrease card count"
-                disabled={currentCount !== null && currentCount <= MIN_DAILY_REVIEW_COUNT}
-                onPress={() => stepCount(-1)}
-              />
-
-              <View style={[commonStyles.grow, commonStyles.centered]}>
-                <TextInput
-                  value={cardCountInput}
-                  onChangeText={handleCountInput}
-                  keyboardType="number-pad"
-                  inputMode="numeric"
-                  maxLength={5}
-                  placeholder="0"
-                  placeholderTextColor={colors.chevron}
-                  selectTextOnFocus
-                  style={[styles.stepperInput, !validation.ok && styles.stepperInputError]}
-                  maxFontSizeMultiplier={1.2}
-                  accessibilityLabel="Number of review cards"
-                />
-                <Text style={styles.stepperUnit} maxFontSizeMultiplier={MAX_FONT_SCALE}>
-                  Estimated time
-                  {currentCount !== null ? ` ${formatEstimate(currentCount)}` : ''}
-                </Text>
-              </View>
-
-              <StepperButton
-                icon="plus"
-                label="Increase card count"
-                disabled={currentCount !== null && currentCount >= availableCount}
-                onPress={() => stepCount(1)}
-              />
-            </View>
-
-            {!validation.ok ? (
-              <View style={[commonStyles.row, commonStyles.alignCenter, styles.inlineError]}>
-                <AppIcon name="warning" size={ICON_SIZES.sm} color={colors.danger} />
-                <Text style={styles.inlineErrorText} maxFontSizeMultiplier={MAX_FONT_SCALE}>
-                  {validation.error}
-                </Text>
-              </View>
-            ) : null}
-
-            <View style={[commonStyles.row, styles.presets]}>
-              {presets.map((preset) => {
-                const isSelected = currentCount === preset;
-                const isAll = preset === availableCount;
-
-                return (
-                  <Pressable
-                    key={preset}
-                    onPress={() => setCardCountInput(String(preset))}
-                    accessibilityRole="button"
-                    accessibilityState={{ selected: isSelected }}
-                    accessibilityLabel={isAll ? `All ${preset} cards` : `${preset} cards`}
-                    style={({ pressed }) => [
-                      styles.preset,
-                      isSelected && styles.presetSelected,
-                      pressed && !isSelected && styles.presetPressed,
-                    ]}
-                  >
-                    <Text
-                      style={[styles.presetLabel, isSelected && styles.presetLabelSelected]}
-                      maxFontSizeMultiplier={MAX_FONT_SCALE}
-                      numberOfLines={1}
-                    >
-                      {isAll ? `All` : preset}
-                    </Text>
-                  </Pressable>
-                );
-              })}
-            </View>
           </View>
 
           {/* How it works */}
@@ -441,28 +206,16 @@ export function ReviewSetupScreen() {
         </ScrollView>
 
         <View style={styles.footer}>
-          {startError ? (
-            <View style={[commonStyles.row, commonStyles.alignCenter, styles.footerError]}>
-              <AppIcon name="warning" size={ICON_SIZES.sm} color={colors.danger} />
-              <Text style={styles.inlineErrorText} maxFontSizeMultiplier={MAX_FONT_SCALE}>
-                {startError}
-              </Text>
-            </View>
-          ) : null}
           <PrimaryButton
-            label={currentCount !== null ? `Start Review (${currentCount})` : 'Start Review'}
-            onPress={() => void handleStart()}
-            disabled={!validation.ok}
-            loading={isStarting}
+            label={`Start Review (${dueCount})`}
+            onPress={() => router.push('/review/session')}
             trailing={
-              isStarting ? null : (
-                <AppIcon
-                  name="arrowRight"
-                  size={ICON_SIZES.md}
-                  color={colors.textOnPrimary}
-                  weight="bold"
-                />
-              )
+              <AppIcon
+                name="arrowRight"
+                size={ICON_SIZES.md}
+                color={colors.textOnPrimary}
+                weight="bold"
+              />
             }
           />
         </View>
@@ -472,45 +225,32 @@ export function ReviewSetupScreen() {
 
   return (
     <ScreenScaffold scroll={false} contentContainerStyle={styles.scaffold}>
-      <KeyboardAvoidingView
-        style={[commonStyles.grow, styles.container]}
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-      >
+      <View style={[commonStyles.grow, styles.container]}>
         <ScreenHeader title="Daily Review" onBack={() => router.back()} />
         {renderBody()}
-      </KeyboardAvoidingView>
+      </View>
     </ScreenScaffold>
   );
 }
 
-type StepperButtonProps = {
-  icon: AppIconName;
+type HeroStatProps = {
   label: string;
-  disabled: boolean;
-  onPress: () => void;
+  value: number;
+  hasDivider?: boolean;
 };
 
-function StepperButton({ icon, label, disabled, onPress }: StepperButtonProps) {
-  const { colors } = useTheme();
+function HeroStat({ label, value, hasDivider = false }: HeroStatProps) {
   const styles = useThemedStyles(createStyles);
 
   return (
-    <Pressable
-      onPress={onPress}
-      disabled={disabled}
-      hitSlop={6}
-      accessibilityRole="button"
-      accessibilityLabel={label}
-      accessibilityState={{ disabled }}
-      style={({ pressed }) => [
-        commonStyles.centered,
-        styles.stepperButton,
-        disabled && styles.stepperButtonDisabled,
-        pressed && !disabled && styles.stepperButtonPressed,
-      ]}
-    >
-      <AppIcon name={icon} size={ICON_SIZES.lg} color={colors.primary} weight="bold" />
-    </Pressable>
+    <View style={[styles.heroStat, hasDivider && styles.heroStatDivider]}>
+      <Text style={styles.heroStatValue} maxFontSizeMultiplier={1.2} numberOfLines={1}>
+        {value}
+      </Text>
+      <Text style={styles.heroStatLabel} maxFontSizeMultiplier={1.2} numberOfLines={1}>
+        {label}
+      </Text>
+    </View>
   );
 }
 
@@ -559,7 +299,6 @@ function StateView({
 }
 
 function createStyles(colors: ThemeColors) {
-  const cardShadow = createShadow(2, colors.shadow, 0.06, 10, { width: 0, height: 4 });
   const heroShadow = createShadow(6, colors.shadow, 0.2, 16, { width: 0, height: 8 });
   return StyleSheet.create({
     scaffold: {
@@ -596,56 +335,8 @@ function createStyles(colors: ThemeColors) {
       fontWeight: FONT_WEIGHTS.semibold,
       color: colors.textOnDarkCard,
     },
-    heroBadge: {
-      alignSelf: 'flex-start',
-      paddingHorizontal: SPACING.sm + 2,
-      paddingVertical: SPACING.xs,
-      borderRadius: BORDER_RADIUS.round,
-      backgroundColor: colors.heroLinkSurface,
-    },
-    heroBadgeText: {
-      fontSize: FONT_SIZES.xs,
-      fontWeight: FONT_WEIGHTS.semibold,
-      color: colors.textOnDarkCard,
-      letterSpacing: 0.4,
-      textTransform: 'uppercase',
-    },
-    heroValueRow: {
-      alignItems: 'baseline',
-      flexWrap: 'wrap',
-      columnGap: SPACING.sm,
-      marginTop: SPACING.md,
-    },
-    heroValue: {
-      fontSize: FONT_SIZES.stat,
-      lineHeight: FONT_SIZES.stat + 8,
-      fontWeight: FONT_WEIGHTS.extraBold,
-      color: colors.textOnPrimary,
-      letterSpacing: -1,
-    },
-    heroValueUnit: {
-      fontSize: FONT_SIZES.md,
-      fontWeight: FONT_WEIGHTS.medium,
-      color: colors.textOnDarkCardMuted,
-    },
-    heroTrack: {
-      height: 8,
-      marginTop: SPACING.md,
-      borderRadius: BORDER_RADIUS.round,
-      backgroundColor: colors.heroIconChip,
-      overflow: 'hidden',
-    },
-    heroFill: {
-      height: '100%',
-      borderRadius: BORDER_RADIUS.round,
-      backgroundColor: colors.secondary,
-    },
     heroMeta: {
-      marginTop: SPACING.sm,
-      gap: SPACING.sm,
-    },
-    heroMetaText: {
-      flexShrink: 1,
+      marginTop: SPACING.md,
       fontSize: FONT_SIZES.sm,
       color: colors.textOnDarkCardMuted,
     },
@@ -670,101 +361,6 @@ function createStyles(colors: ThemeColors) {
     heroStatLabel: {
       fontSize: FONT_SIZES.sm,
       color: colors.textOnDarkCardMuted,
-    },
-
-    card: {
-      padding: SPACING.lg,
-      borderRadius: BORDER_RADIUS.card,
-      borderWidth: 1,
-      borderColor: colors.border,
-      backgroundColor: colors.card,
-      marginBottom: SPACING.xl,
-      ...cardShadow,
-    },
-    cardTitle: {
-      fontSize: FONT_SIZES.xxl,
-      fontWeight: FONT_WEIGHTS.bold,
-      color: colors.text,
-    },
-    cardSubtitle: {
-      marginTop: 2,
-      fontSize: FONT_SIZES.md,
-      color: colors.textMuted,
-    },
-    stepper: {
-      marginTop: SPACING.lg,
-      gap: SPACING.md,
-    },
-    stepperButton: {
-      width: 52,
-      height: 52,
-      borderRadius: BORDER_RADIUS.lg,
-      backgroundColor: colors.surfaceMuted,
-      borderWidth: 1,
-      borderColor: colors.border,
-    },
-    stepperButtonPressed: {
-      backgroundColor: colors.surfaceAddButtonPressed,
-    },
-    stepperButtonDisabled: {
-      opacity: 0.4,
-    },
-    stepperInput: {
-      minWidth: 96,
-      paddingVertical: 0,
-      fontSize: FONT_SIZES.stat,
-      lineHeight: FONT_SIZES.stat + 8,
-      fontWeight: FONT_WEIGHTS.extraBold,
-      color: colors.textDark,
-      textAlign: 'center',
-    },
-    stepperInputError: {
-      color: colors.danger,
-    },
-    stepperUnit: {
-      fontSize: FONT_SIZES.sm,
-      fontWeight: FONT_WEIGHTS.medium,
-      color: colors.textMuted,
-    },
-    inlineError: {
-      marginTop: SPACING.md,
-      gap: SPACING.xs + 2,
-    },
-    inlineErrorText: {
-      flexShrink: 1,
-      fontSize: FONT_SIZES.sm,
-      color: colors.danger,
-    },
-    presets: {
-      marginTop: SPACING.lg,
-      gap: SPACING.sm,
-      flexWrap: 'wrap',
-    },
-    preset: {
-      flexGrow: 1,
-      flexBasis: 64,
-      alignItems: 'center',
-      paddingHorizontal: SPACING.md,
-      paddingVertical: SPACING.sm + 2,
-      borderRadius: BORDER_RADIUS.round,
-      borderWidth: 1,
-      borderColor: colors.border,
-      backgroundColor: colors.card,
-    },
-    presetSelected: {
-      borderColor: colors.primary,
-      backgroundColor: colors.primary,
-    },
-    presetPressed: {
-      backgroundColor: colors.surfacePressed,
-    },
-    presetLabel: {
-      fontSize: FONT_SIZES.md,
-      fontWeight: FONT_WEIGHTS.semibold,
-      color: colors.text,
-    },
-    presetLabelSelected: {
-      color: colors.textOnPrimary,
     },
 
     sectionTitle: {
@@ -809,24 +405,12 @@ function createStyles(colors: ThemeColors) {
       color: colors.textMuted,
     },
 
-    helperText: {
-      fontSize: FONT_SIZES.md,
-      lineHeight: 21,
-      color: colors.textMuted,
-      paddingHorizontal: SPACING.xs,
-    },
-
     footer: {
       paddingTop: SPACING.md,
       borderTopWidth: StyleSheet.hairlineWidth,
       borderTopColor: colors.border,
       backgroundColor: colors.background,
     },
-    footerError: {
-      gap: SPACING.xs + 2,
-      marginBottom: SPACING.sm + 2,
-    },
-
     state: {
       paddingHorizontal: SPACING.lg,
     },

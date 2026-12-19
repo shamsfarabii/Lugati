@@ -5,17 +5,17 @@ import { useThemedStyles } from '@/theme/useThemedStyles';
 import { hasHarakah } from '@/utils/harakah';
 
 type HarakahToggleProps = {
-  /** The original Arabic text. Nothing is rendered when it has no harakah to show. */
-  text: string;
+  /** All original Arabic texts it controls. Nothing is rendered when none has harakah to show. */
+  texts: string[];
   isShown: boolean;
   onChange: (isShown: boolean) => void;
   style?: StyleProp<ViewStyle>;
 };
 
-export function HarakahToggle({ text, isShown, onChange, style }: HarakahToggleProps) {
+export function HarakahToggle({ texts, isShown, onChange, style }: HarakahToggleProps) {
   const styles = useThemedStyles(createStyles);
 
-  if (!hasHarakah(text)) {
+  if (!texts.some(hasHarakah)) {
     return null;
   }
 

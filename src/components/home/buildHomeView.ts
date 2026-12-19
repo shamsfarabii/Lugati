@@ -12,10 +12,7 @@ export type HomeStat = {
 
 export type HomeReviewCard = {
   description: string;
-  buttonLabel: string;
   isDisabled: boolean;
-  progressPercent: number | null;
-  sessionId: string | null;
 };
 
 export type HomeView = {
@@ -29,20 +26,14 @@ export type HomeView = {
 };
 
 export function buildHomeView(summary: HomeSummary, isLoading: boolean): HomeView {
-  const reviewProgress = summary.review.activeProgress;
-  const reviewPercent =
-    reviewProgress && reviewProgress.totalCount > 0
-      ? Math.min(
-          100,
-          Math.round((reviewProgress.completedCount / reviewProgress.totalCount) * 100),
-        )
-      : 0;
-
-  const reviewDescription = reviewProgress
-    ? `${reviewProgress.completedCount} / ${reviewProgress.totalCount} reviewed`
-    : summary.review.quizEligibleCount === summary.totalWords
-      ? 'Review your words before quizzing'
-      : `${summary.review.quizEligibleCount} of ${summary.totalWords} ready for quiz`;
+  const { counts } = summary.review;
+  const dueCount = counts.new + counts.learning + counts.review;
+  const reviewDescription =
+    dueCount > 0
+      ? `${dueCount} ${dueCount === 1 ? 'card' : 'cards'} to study today`
+      : summary.totalWords > 0
+        ? 'All done for today'
+        : 'Add words to start reviewing';
 
   const quizDescription =
     summary.practice.accuracyPercent === null
@@ -72,10 +63,7 @@ export function buildHomeView(summary: HomeSummary, isLoading: boolean): HomeVie
     ],
     review: {
       description: isLoading ? LOADING_DESCRIPTION : reviewDescription,
-      buttonLabel: reviewProgress ? 'Continue Review' : 'Start Review',
-      isDisabled: isLoading || !summary.review.canStart,
-      progressPercent: reviewProgress ? reviewPercent : null,
-      sessionId: reviewProgress ? reviewProgress.sessionId : null,
+      isDisabled: isLoading || summary.totalWords === 0,
     },
     quizDescription: isLoading ? LOADING_DESCRIPTION : quizDescription,
     recentItems: summary.recentlyAdded.slice(0, RECENTLY_ADDED_LIMIT),

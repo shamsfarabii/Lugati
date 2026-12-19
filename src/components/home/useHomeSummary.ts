@@ -9,9 +9,8 @@ const emptySummary: HomeSummary = {
   recentlyAdded: [],
   practice: { answeredCount: 0, accuracyPercent: null },
   review: {
-    canStart: false,
     quizEligibleCount: 0,
-    activeProgress: null,
+    counts: { new: 0, learning: 0, review: 0 },
   },
 };
 

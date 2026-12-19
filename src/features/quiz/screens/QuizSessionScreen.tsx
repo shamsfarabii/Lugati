@@ -142,7 +142,7 @@ export function QuizSessionScreen({ questionCount }: QuizSessionScreenProps) {
             <View style={[commonStyles.row, commonStyles.centered, styles.promptHeader]}>
               <Text style={styles.prompt}>What does this word mean?</Text>
               <HarakahToggle
-                text={currentQuestion.promptWord}
+                texts={[currentQuestion.promptWord]}
                 isShown={harakahQuestionId === currentQuestion.id}
                 onChange={(isShown) => setHarakahQuestionId(isShown ? currentQuestion.id : null)}
               />

@@ -30,6 +30,7 @@ export function QuizResultView({
   onBackToVocabulary,
 }: QuizResultViewProps) {
   const styles = useThemedStyles(createStyles);
+  const [isHarakahShown, setIsHarakahShown] = useState(false);
 
   const { attempt, answers, accuracyPercent } = result;
 
@@ -58,13 +59,28 @@ export function QuizResultView({
           </View>
         </View>
 
-        <Text style={styles.sectionTitle}>Your answers</Text>
+        <View
+          style={[
+            commonStyles.row,
+            commonStyles.spaceBetween,
+            commonStyles.alignCenter,
+            styles.sectionHeader,
+          ]}
+        >
+          <Text style={styles.sectionTitle}>Your answers</Text>
+          <HarakahToggle
+            texts={answers.map((answer) => answer.promptWord)}
+            isShown={isHarakahShown}
+            onChange={setIsHarakahShown}
+          />
+        </View>
 
         <View style={styles.answerList}>
           {answers.map((answer, index) => (
             <AnswerRow
               key={`${answer.position}-${answer.promptWord}`}
               answer={answer}
+              isHarakahShown={isHarakahShown}
               isLast={index === answers.length - 1}
             />
           ))}
@@ -83,23 +99,21 @@ export function QuizResultView({
   );
 }
 
-function AnswerRow({ answer, isLast }: { answer: QuizAnswerRecord; isLast: boolean }) {
+type AnswerRowProps = {
+  answer: QuizAnswerRecord;
+  isHarakahShown: boolean;
+  isLast: boolean;
+};
+
+function AnswerRow({ answer, isHarakahShown, isLast }: AnswerRowProps) {
   const styles = useThemedStyles(createStyles);
-  const [isHarakahShown, setIsHarakahShown] = useState(false);
 
   return (
     <View
       style={[styles.answerRow, !isLast && styles.answerRowBorder]}
     >
       <View style={[commonStyles.row, commonStyles.spaceBetween, commonStyles.alignCenter]}>
-        <View style={[commonStyles.row, commonStyles.alignCenter, styles.answerHeading]}>
-          <Text style={styles.answerIndex}>{answer.position + 1}.</Text>
-          <HarakahToggle
-            text={answer.promptWord}
-            isShown={isHarakahShown}
-            onChange={setIsHarakahShown}
-          />
-        </View>
+        <Text style={styles.answerIndex}>{answer.position + 1}.</Text>
         <Text style={styles.answerWord}>{formatArabic(answer.promptWord, isHarakahShown)}</Text>
       </View>
 
@@ -163,11 +177,15 @@ function createStyles(colors: ThemeColors) {
       fontSize: FONT_SIZES.sm,
       color: colors.textMuted,
     },
+    sectionHeader: {
+      gap: SPACING.sm,
+      marginBottom: SPACING.sm,
+    },
     sectionTitle: {
+      flexShrink: 1,
       fontSize: FONT_SIZES.xxl,
       fontWeight: FONT_WEIGHTS.bold,
       color: colors.text,
-      marginBottom: SPACING.sm,
     },
     answerList: {
       borderRadius: BORDER_RADIUS.xxl,
@@ -184,11 +202,8 @@ function createStyles(colors: ThemeColors) {
       borderBottomWidth: 1,
       borderBottomColor: colors.borderLight,
     },
-    answerHeading: {
-      gap: SPACING.sm,
-      marginRight: SPACING.sm,
-    },
     answerIndex: {
+      marginRight: SPACING.sm,
       fontSize: FONT_SIZES.md,
       fontWeight: FONT_WEIGHTS.semibold,
       color: colors.textMuted,

@@ -85,7 +85,7 @@ export function SettingsScreen() {
   const confirmResetProgress = useCallback(() => {
     appAlert(
       'Reset all progress?',
-      'This removes quiz history, daily review sessions, and per-word practice stats. Your vocabulary words stay in your collection.',
+      'This removes quiz history, your review schedule, and per-word practice stats. Your vocabulary words stay in your collection.',
       [
         { text: 'Cancel', style: 'cancel' },
         {
@@ -211,7 +211,7 @@ export function SettingsScreen() {
             <View style={commonStyles.grow}>
               <Text style={styles.cardTitle}>Reset all progress</Text>
               <Text style={styles.cardBody}>
-                Clears quiz attempts, review sessions, accuracy stats, and quiz readiness.
+                Clears quiz attempts, the review schedule, accuracy stats, and quiz readiness.
                 Vocabulary cards are not deleted.
               </Text>
             </View>

@@ -2,8 +2,6 @@ import type { SQLiteDatabase } from 'expo-sqlite';
 
 import { createId } from '@/utils/createId';
 
-const DATABASE_VERSION = 6;
-
 export const MIGRATION_V1 = `
 CREATE TABLE IF NOT EXISTS vocabulary (
   id TEXT PRIMARY KEY NOT NULL,
@@ -205,6 +203,72 @@ CREATE TABLE IF NOT EXISTS app_setting (
 );
 `;
 
+/**
+ * Moves reviews to Anki's scheduler.
+ *
+ * Words already reviewed keep their progress: if the last answer was "known" the
+ * word starts with a one-day interval counted from that review, and if it was
+ * "unknown" it goes back to learning. Review sessions are gone because the queue
+ * is now worked out from due dates, and a word can be answered many times a day.
+ */
+export const MIGRATION_V7 = `
+ALTER TABLE vocabulary_review ADD COLUMN state TEXT NOT NULL DEFAULT 'new'
+  CHECK (state IN ('new', 'learning', 'review', 'relearning'));
+ALTER TABLE vocabulary_review ADD COLUMN step_index INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE vocabulary_review ADD COLUMN interval_days INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE vocabulary_review ADD COLUMN ease_factor REAL NOT NULL DEFAULT 2.5;
+
+INSERT OR IGNORE INTO vocabulary_review (vocabulary_id, next_review_at)
+SELECT id, created_at FROM vocabulary;
+
+CREATE TABLE review_attempt_v7 (
+  id TEXT PRIMARY KEY NOT NULL,
+  vocabulary_id TEXT NOT NULL,
+  rating TEXT NOT NULL CHECK (rating IN ('again', 'hard', 'good', 'easy')),
+  review_direction TEXT NOT NULL CHECK (
+    review_direction IN ('arabic_to_meaning', 'meaning_to_arabic')
+  ),
+  reviewed_at TEXT NOT NULL,
+  FOREIGN KEY (vocabulary_id)
+    REFERENCES vocabulary(id)
+    ON DELETE CASCADE
+);
+
+INSERT INTO review_attempt_v7 (id, vocabulary_id, rating, review_direction, reviewed_at)
+SELECT
+  id,
+  vocabulary_id,
+  CASE result WHEN 'known' THEN 'good' ELSE 'again' END,
+  review_direction,
+  reviewed_at
+FROM review_attempt;
+
+DROP TABLE review_attempt;
+DROP TABLE review_session;
+ALTER TABLE review_attempt_v7 RENAME TO review_attempt;
+
+CREATE INDEX idx_review_attempt_vocabulary
+  ON review_attempt(vocabulary_id, reviewed_at);
+
+CREATE INDEX idx_vocabulary_review_due
+  ON vocabulary_review(state, next_review_at);
+
+WITH latest AS (
+  SELECT vocabulary_id, rating, MAX(reviewed_at) AS reviewed_at
+  FROM review_attempt
+  GROUP BY vocabulary_id
+)
+UPDATE vocabulary_review
+SET state = CASE latest.rating WHEN 'good' THEN 'review' ELSE 'learning' END,
+    interval_days = CASE latest.rating WHEN 'good' THEN 1 ELSE 0 END,
+    next_review_at = CASE latest.rating
+      WHEN 'good' THEN strftime('%Y-%m-%dT%H:%M:%fZ', latest.reviewed_at, '+1 day')
+      ELSE latest.reviewed_at
+    END
+FROM latest
+WHERE latest.vocabulary_id = vocabulary_review.vocabulary_id;
+`;
+
 async function hasOutdatedQuizSchema(db: SQLiteDatabase): Promise<boolean> {
   for (const [table, requiredColumns] of Object.entries(QUIZ_TABLE_COLUMNS)) {
     const columns = await db.getAllAsync<{ name: string }>(`PRAGMA table_info(${table});`);
@@ -328,6 +392,18 @@ export async function runMigrations(db: SQLiteDatabase): Promise<void> {
 
   if ((versionAfterV5?.user_version ?? 0) < 6) {
     await db.execAsync(MIGRATION_V6);
-    await db.execAsync(`PRAGMA user_version = ${DATABASE_VERSION};`);
+    await db.execAsync('PRAGMA user_version = 6;');
+  }
+
+  const versionAfterV6 = await db.getFirstAsync<{ user_version: number }>(
+    'PRAGMA user_version;',
+  );
+
+  if ((versionAfterV6?.user_version ?? 0) < 7) {
+    // Added columns cannot be added twice, so a failure must undo the whole step.
+    await db.withTransactionAsync(async () => {
+      await db.execAsync(MIGRATION_V7);
+      await db.execAsync('PRAGMA user_version = 7;');
+    });
   }
 }

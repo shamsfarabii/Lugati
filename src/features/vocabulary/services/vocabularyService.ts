@@ -13,7 +13,8 @@ import type { VocabularyValidatedInput } from '@/features/vocabulary/schemas/voc
 import type { HomeSummary, Vocabulary, VocabularyInput } from '@/features/vocabulary/types';
 import { getPracticeSummary } from '@/features/quiz/services/quizService';
 import { insertInitialReviewState } from '@/features/review/repositories/reviewRepository';
-import { getReviewHomeState } from '@/features/review/services/reviewService';
+import { getReviewOverview } from '@/features/review/services/reviewService';
+import { sortByArabic } from '@/utils/arabicSort';
 import { createId } from '@/utils/createId';
 import { toIsoNow } from '@/utils/dates';
 
@@ -28,35 +29,27 @@ function toVocabularyInput(values: VocabularyValidatedInput): VocabularyInput {
 }
 
 export async function getHomeSummary(): Promise<HomeSummary> {
-  const [totalWords, practice, recentlyAdded, reviewState] = await Promise.all([
+  const [totalWords, practice, recentlyAdded, reviewOverview] = await Promise.all([
     countVocabulary(),
     getPracticeSummary(),
     findRecentVocabulary(3),
-    getReviewHomeState(),
+    getReviewOverview(),
   ]);
-
-  const activeSession = reviewState.activeSession;
 
   return {
     totalWords,
     recentlyAdded,
     practice,
     review: {
-      canStart: reviewState.totalVocabulary > 0,
-      quizEligibleCount: reviewState.quizEligibleCount,
-      activeProgress: activeSession
-        ? {
-            sessionId: activeSession.session.id,
-            completedCount: activeSession.completedCount,
-            totalCount: activeSession.session.plan.length,
-          }
-        : null,
+      quizEligibleCount: reviewOverview.quizEligibleCount,
+      counts: reviewOverview.counts,
     },
   };
 }
 
 export async function listVocabulary(searchQuery: string): Promise<Vocabulary[]> {
-  return searchVocabulary(searchQuery);
+  const vocabularies = await searchVocabulary(searchQuery);
+  return sortByArabic(vocabularies, (vocabulary) => vocabulary.arabicWord);
 }
 
 export async function getVocabulary(id: string): Promise<Vocabulary | null> {

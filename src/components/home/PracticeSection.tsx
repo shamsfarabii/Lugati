@@ -18,18 +18,6 @@ type PracticeSectionProps = {
 export function PracticeSection({ isWide, review, quizDescription }: PracticeSectionProps) {
   const styles = useThemedStyles(createStyles);
 
-  const handleDailyReview = () => {
-    if (review.sessionId) {
-      router.push({
-        pathname: '/review/session',
-        params: { sessionId: review.sessionId },
-      });
-      return;
-    }
-
-    router.push('/review');
-  };
-
   return (
     <View>
       <View style={[styles.actions, isWide && styles.actionsWide]}>
@@ -37,12 +25,11 @@ export function PracticeSection({ isWide, review, quizDescription }: PracticeSec
           icon={{ kind: 'image', source: REVIEW_ICON }}
           title="Daily Review"
           description={review.description}
-          buttonLabel={review.buttonLabel}
+          buttonLabel="Start Review"
           variant="secondary"
           disabled={review.isDisabled}
-          onPress={handleDailyReview}
+          onPress={() => router.push('/review')}
           isWide={isWide}
-          progressPercent={review.progressPercent}
         />
 
         <ActionCard

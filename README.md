@@ -40,6 +40,14 @@ Each word is a **card** with:
 - Delete selected words, or delete everything (with a confirmation).
 - If you’re searching, “delete all” applies only to words that match the search.
 
+### Daily Review
+
+- Uses **Anki's SM-2 spaced repetition**: each word comes back just as it is due.
+- Rate each card **Again**, **Hard**, **Good** or **Easy**; the button shows when the word will return.
+- New words go through short learning steps (1 and 10 minutes), then 1 day, then growing intervals.
+- Up to **20 new words** a day, and a new day starts at **4 am**. The defaults live in `src/features/review/constants.ts`.
+- Reviewed words unlock for quizzes. Quiz answers do not change the review schedule.
+
 ### Quiz
 
 - You need **at least 2 words** with **different meanings** before a quiz can start.
@@ -73,7 +81,7 @@ Screens (UI)  →  Services (rules)  →  Repositories (SQL)  →  SQLite
 | Area | Role |
 |------|------|
 | `src/app/` | Routes ([Expo Router](https://docs.expo.dev/router/introduction/)). File name = URL path. |
-| `src/features/` | Vocabulary, quiz, auth (local user), review helpers—each with screens, services, repos, types. |
+| `src/features/` | Vocabulary, review, quiz, auth (local user)—each with screens, services, repos, types. |
 | `src/db/` | Database open, **migrations**, and **seed** data. |
 | `src/components/` | Shared UI (buttons, headers, forms). |
 | `src/constants/theme.ts` | Colors, spacing, typography tokens. |
@@ -87,6 +95,8 @@ Screens (UI)  →  Services (rules)  →  Repositories (SQL)  →  SQLite
 | `/vocabulary/new` | Add word |
 | `/vocabulary/[id]` | Word detail |
 | `/vocabulary/[id]/edit` | Edit word |
+| `/review` | Daily Review overview |
+| `/review/session` | Live review |
 | `/quiz` | Quiz setup |
 | `/quiz/session` | Live quiz |
 
