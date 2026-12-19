@@ -12,6 +12,7 @@ import {
 } from 'react-native';
 
 import { AppIcon, type AppIconName } from '@/components/ui/AppIcon';
+import { HarakahToggle } from '@/components/ui/HarakahToggle';
 import { PrimaryButton } from '@/components/ui/PrimaryButton';
 import { ScreenHeader } from '@/components/ui/ScreenHeader';
 import { ScreenScaffold } from '@/components/ui/ScreenScaffold';
@@ -19,6 +20,7 @@ import { type ThemeColors, BORDER_RADIUS, FONT_SIZES, FONT_WEIGHTS, ICON_SIZES, 
 import { useThemedStyles } from '@/theme/useThemedStyles';
 import { useTheme } from '@/theme/useTheme';
 import { MAX_VOCABULARY_EXAMPLES } from '@/features/vocabulary/constants';
+import type { VocabularyExample } from '@/features/vocabulary/types';
 import { toReviewErrorMessage } from '@/features/review/services/reviewErrors';
 import {
   getActiveReviewSession,
@@ -27,6 +29,7 @@ import {
 import type { ActiveReviewSession, ReviewResult } from '@/features/review/types';
 import { createShadow } from '@/helpers/styleHelpers';
 import { appAlert } from '@/utils/appAlert';
+import { formatArabic } from '@/utils/harakah';
 import { commonStyles } from '@/styles/commonStyles';
 
 type ReviewSessionScreenProps = {
@@ -44,22 +47,22 @@ const CONTENT_MAX_WIDTH = 640;
 const COMPACT_MAX_WIDTH = 360;
 const MAX_FONT_SCALE = 1.4;
 
-function displayPromptText(card: ReviewCardItem): string {
+function displayPromptText(card: ReviewCardItem, showHarakah: boolean): string {
   const { vocabulary, reviewDirection } = card;
   if (reviewDirection === 'arabic_to_meaning') {
-    return vocabulary.arabicWord.trim() || '—';
+    return formatArabic(vocabulary.arabicWord.trim(), showHarakah) || '—';
   }
 
   return vocabulary.meaning.trim() || '—';
 }
 
-function displayAnswerText(card: ReviewCardItem): string {
+function displayAnswerText(card: ReviewCardItem, showHarakah: boolean): string {
   const { vocabulary, reviewDirection } = card;
   if (reviewDirection === 'arabic_to_meaning') {
     return vocabulary.meaning.trim() || '—';
   }
 
-  return vocabulary.arabicWord.trim() || '—';
+  return formatArabic(vocabulary.arabicWord.trim(), showHarakah) || '—';
 }
 
 export function ReviewSessionScreen({ sessionId }: ReviewSessionScreenProps) {
@@ -70,6 +73,8 @@ export function ReviewSessionScreen({ sessionId }: ReviewSessionScreenProps) {
   const [isLoading, setIsLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [isRevealed, setIsRevealed] = useState(false);
+  // Holds the card whose word shows harakah, so every new card starts without it.
+  const [harakahVocabularyId, setHarakahVocabularyId] = useState<string | null>(null);
   const [submittingResult, setSubmittingResult] = useState<ReviewResult | null>(null);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [isCompleted, setIsCompleted] = useState(false);
@@ -272,6 +277,9 @@ export function ReviewSessionScreen({ sessionId }: ReviewSessionScreenProps) {
   const progressPercent = total > 0 ? (sessionState.completedCount / total) * 100 : 0;
 
   const isArabicPrompt = currentCard.reviewDirection === 'arabic_to_meaning';
+  const isWordHarakahShown = harakahVocabularyId === currentCard.vocabularyId;
+  const promptText = displayPromptText(currentCard, isWordHarakahShown);
+  const answerText = displayAnswerText(currentCard, isWordHarakahShown);
   const examples = currentCard.vocabulary.examples.slice(0, MAX_VOCABULARY_EXAMPLES);
   const hasDescription = Boolean(currentCard.vocabulary.description?.trim());
   const hasImage = Boolean(currentCard.vocabulary.imageUri?.trim());
@@ -308,65 +316,79 @@ export function ReviewSessionScreen({ sessionId }: ReviewSessionScreenProps) {
         contentContainerStyle={styles.scrollContent}
         showsVerticalScrollIndicator={false}
       >
-        <Pressable
-          onPress={handleReveal}
-          disabled={isRevealed}
-          accessibilityRole="button"
-          accessibilityLabel={
-            isRevealed
-              ? `${displayPromptText(currentCard)}. Answer: ${displayAnswerText(currentCard)}`
-              : `${displayPromptText(currentCard)}. Tap to reveal the answer`
-          }
-          style={({ pressed }) => [
-            styles.flashcard,
-            isCompact && styles.flashcardCompact,
-            pressed && !isRevealed && styles.flashcardPressed,
-          ]}
-        >
-          <View style={[commonStyles.row, commonStyles.alignCenter, styles.directionChip]}>
-            <Text style={styles.directionChipText} maxFontSizeMultiplier={MAX_FONT_SCALE}>
-              {isArabicPrompt ? 'Arabic → Meaning' : 'Meaning → Arabic'}
-            </Text>
-          </View>
-
-          <Text style={styles.promptHint} maxFontSizeMultiplier={MAX_FONT_SCALE}>
-            {promptHint}
-          </Text>
-
-          <Text
-            style={[
-              isArabicPrompt ? styles.promptArabic : styles.promptMeaning,
-              isCompact && (isArabicPrompt ? styles.promptArabicCompact : styles.promptMeaningCompact),
+        {/* The toggle sits beside the card, not inside it, so screen readers can reach it. */}
+        <View>
+          <Pressable
+            onPress={handleReveal}
+            disabled={isRevealed}
+            accessibilityRole="button"
+            accessibilityLabel={
+              isRevealed
+                ? `${promptText}. Answer: ${answerText}`
+                : `${promptText}. Tap to reveal the answer`
+            }
+            style={({ pressed }) => [
+              styles.flashcard,
+              isCompact && styles.flashcardCompact,
+              pressed && !isRevealed && styles.flashcardPressed,
             ]}
-            maxFontSizeMultiplier={1.3}
           >
-            {displayPromptText(currentCard)}
-          </Text>
+            <View style={[commonStyles.row, commonStyles.alignCenter, styles.directionChip]}>
+              <Text style={styles.directionChipText} maxFontSizeMultiplier={MAX_FONT_SCALE}>
+                {isArabicPrompt ? 'Arabic → Meaning' : 'Meaning → Arabic'}
+              </Text>
+            </View>
 
-          {!isRevealed ? (
-            <View style={[commonStyles.row, commonStyles.centered, styles.revealPlaceholder]}>
-              <AppIcon name="eye" size={ICON_SIZES.md} color={colors.primary} />
-              <Text style={styles.revealHint} maxFontSizeMultiplier={MAX_FONT_SCALE}>
-                Tap to reveal the answer
-              </Text>
-            </View>
-          ) : (
-            <View style={styles.answerBlock}>
-              <Text style={styles.answerLabel} maxFontSizeMultiplier={MAX_FONT_SCALE}>
-                Answer
-              </Text>
-              <Text
-                style={[
-                  isArabicPrompt ? styles.answerMeaning : styles.answerArabic,
-                  isCompact && styles.answerCompact,
-                ]}
-                maxFontSizeMultiplier={1.3}
-              >
-                {displayAnswerText(currentCard)}
-              </Text>
-            </View>
-          )}
-        </Pressable>
+            <Text style={styles.promptHint} maxFontSizeMultiplier={MAX_FONT_SCALE}>
+              {promptHint}
+            </Text>
+
+            <Text
+              style={[
+                isArabicPrompt ? styles.promptArabic : styles.promptMeaning,
+                isCompact && (isArabicPrompt ? styles.promptArabicCompact : styles.promptMeaningCompact),
+              ]}
+              maxFontSizeMultiplier={1.3}
+            >
+              {promptText}
+            </Text>
+
+            {!isRevealed ? (
+              <View style={[commonStyles.row, commonStyles.centered, styles.revealPlaceholder]}>
+                <AppIcon name="eye" size={ICON_SIZES.md} color={colors.primary} />
+                <Text style={styles.revealHint} maxFontSizeMultiplier={MAX_FONT_SCALE}>
+                  Tap to reveal the answer
+                </Text>
+              </View>
+            ) : (
+              <View style={styles.answerBlock}>
+                <Text style={styles.answerLabel} maxFontSizeMultiplier={MAX_FONT_SCALE}>
+                  Answer
+                </Text>
+                <Text
+                  style={[
+                    isArabicPrompt ? styles.answerMeaning : styles.answerArabic,
+                    isCompact && styles.answerCompact,
+                  ]}
+                  maxFontSizeMultiplier={1.3}
+                >
+                  {answerText}
+                </Text>
+              </View>
+            )}
+          </Pressable>
+
+          {isArabicPrompt || isRevealed ? (
+            <HarakahToggle
+              text={currentCard.vocabulary.arabicWord}
+              isShown={isWordHarakahShown}
+              onChange={(isShown) =>
+                setHarakahVocabularyId(isShown ? currentCard.vocabularyId : null)
+              }
+              style={styles.wordHarakahToggle}
+            />
+          ) : null}
+        </View>
 
         {isRevealed && hasDetails ? (
           <View style={styles.details}>
@@ -384,22 +406,11 @@ export function ReviewSessionScreen({ sessionId }: ReviewSessionScreenProps) {
             {examples.length > 0 ? (
               <DetailSection title="Examples">
                 {examples.map((example, index) => (
-                  <View
+                  <ExampleItem
                     key={`${index}-${example.sentence}`}
-                    style={[
-                      styles.exampleRow,
-                      index !== examples.length - 1 && styles.exampleRowBorder,
-                    ]}
-                  >
-                    <Text style={styles.exampleSentence} maxFontSizeMultiplier={MAX_FONT_SCALE}>
-                      {example.sentence}
-                    </Text>
-                    {example.meaning?.trim() ? (
-                      <Text style={styles.exampleMeaning} maxFontSizeMultiplier={MAX_FONT_SCALE}>
-                        {example.meaning}
-                      </Text>
-                    ) : null}
-                  </View>
+                    example={example}
+                    isLast={index === examples.length - 1}
+                  />
                 ))}
               </DetailSection>
             ) : null}
@@ -538,6 +549,30 @@ function DetailSection({ title, children }: { title: string; children: ReactNode
         {title}
       </Text>
       <View style={styles.detailCard}>{children}</View>
+    </View>
+  );
+}
+
+function ExampleItem({ example, isLast }: { example: VocabularyExample; isLast: boolean }) {
+  const styles = useThemedStyles(createStyles);
+  const [isHarakahShown, setIsHarakahShown] = useState(false);
+
+  return (
+    <View style={[styles.exampleRow, !isLast && styles.exampleRowBorder]}>
+      <Text style={styles.exampleSentence} maxFontSizeMultiplier={MAX_FONT_SCALE}>
+        {formatArabic(example.sentence, isHarakahShown)}
+      </Text>
+      {example.meaning?.trim() ? (
+        <Text style={styles.exampleMeaning} maxFontSizeMultiplier={MAX_FONT_SCALE}>
+          {example.meaning}
+        </Text>
+      ) : null}
+      <HarakahToggle
+        text={example.sentence}
+        isShown={isHarakahShown}
+        onChange={setIsHarakahShown}
+        style={styles.exampleHarakahToggle}
+      />
     </View>
   );
 }
@@ -684,6 +719,11 @@ function createStyles(colors: ThemeColors) {
       fontWeight: FONT_WEIGHTS.semibold,
       color: colors.primary,
     },
+    wordHarakahToggle: {
+      position: 'absolute',
+      top: SPACING.md,
+      right: SPACING.md,
+    },
     promptHint: {
       marginTop: SPACING.xl,
       marginBottom: SPACING.md,
@@ -822,6 +862,10 @@ function createStyles(colors: ThemeColors) {
       fontSize: FONT_SIZES.md,
       lineHeight: 20,
       color: colors.textMuted,
+    },
+    exampleHarakahToggle: {
+      alignSelf: 'flex-start',
+      marginTop: SPACING.sm,
     },
     notesText: {
       fontSize: FONT_SIZES.md,

@@ -1,11 +1,14 @@
+import { useState } from 'react';
 import { ScrollView, StyleSheet, Text, View } from 'react-native';
 
+import { HarakahToggle } from '@/components/ui/HarakahToggle';
 import { PrimaryButton } from '@/components/ui/PrimaryButton';
 import { type ThemeColors, BORDER_RADIUS, FONT_SIZES, FONT_WEIGHTS, SPACING } from '@/constants/theme';
 import { useThemedStyles } from '@/theme/useThemedStyles';
 import type { QuizAnswerRecord, QuizResult } from '@/features/quiz/types/quiz.types';
 import { createShadow } from '@/helpers/styleHelpers';
 import { commonStyles } from '@/styles/commonStyles';
+import { formatArabic } from '@/utils/harakah';
 
 type QuizResultViewProps = {
   result: QuizResult;
@@ -59,26 +62,11 @@ export function QuizResultView({
 
         <View style={styles.answerList}>
           {answers.map((answer, index) => (
-            <View
+            <AnswerRow
               key={`${answer.position}-${answer.promptWord}`}
-              style={[styles.answerRow, index !== answers.length - 1 && styles.answerRowBorder]}
-            >
-              <View style={[commonStyles.row, commonStyles.spaceBetween, commonStyles.alignCenter]}>
-                <Text style={styles.answerIndex}>{answer.position + 1}.</Text>
-                <Text style={styles.answerWord}>{answer.promptWord}</Text>
-              </View>
-
-              <Text style={styles.answerLine}>
-                Your answer: <Text style={styles.answerValue}>{answer.selectedAnswer ?? 'No answer'}</Text>
-              </Text>
-              <Text style={styles.answerLine}>
-                Correct answer: <Text style={styles.answerValue}>{answer.correctAnswer}</Text>
-              </Text>
-
-              <Text style={[styles.verdict, answer.wasCorrect ? styles.verdictCorrect : styles.verdictWrong]}>
-                {answerVerdict(answer)}
-              </Text>
-            </View>
+              answer={answer}
+              isLast={index === answers.length - 1}
+            />
           ))}
         </View>
       </ScrollView>
@@ -91,6 +79,40 @@ export function QuizResultView({
           variant="secondary"
         />
       </View>
+    </View>
+  );
+}
+
+function AnswerRow({ answer, isLast }: { answer: QuizAnswerRecord; isLast: boolean }) {
+  const styles = useThemedStyles(createStyles);
+  const [isHarakahShown, setIsHarakahShown] = useState(false);
+
+  return (
+    <View
+      style={[styles.answerRow, !isLast && styles.answerRowBorder]}
+    >
+      <View style={[commonStyles.row, commonStyles.spaceBetween, commonStyles.alignCenter]}>
+        <View style={[commonStyles.row, commonStyles.alignCenter, styles.answerHeading]}>
+          <Text style={styles.answerIndex}>{answer.position + 1}.</Text>
+          <HarakahToggle
+            text={answer.promptWord}
+            isShown={isHarakahShown}
+            onChange={setIsHarakahShown}
+          />
+        </View>
+        <Text style={styles.answerWord}>{formatArabic(answer.promptWord, isHarakahShown)}</Text>
+      </View>
+
+      <Text style={styles.answerLine}>
+        Your answer: <Text style={styles.answerValue}>{answer.selectedAnswer ?? 'No answer'}</Text>
+      </Text>
+      <Text style={styles.answerLine}>
+        Correct answer: <Text style={styles.answerValue}>{answer.correctAnswer}</Text>
+      </Text>
+
+      <Text style={[styles.verdict, answer.wasCorrect ? styles.verdictCorrect : styles.verdictWrong]}>
+        {answerVerdict(answer)}
+      </Text>
     </View>
   );
 }
@@ -162,12 +184,18 @@ function createStyles(colors: ThemeColors) {
       borderBottomWidth: 1,
       borderBottomColor: colors.borderLight,
     },
+    answerHeading: {
+      gap: SPACING.sm,
+      marginRight: SPACING.sm,
+    },
     answerIndex: {
       fontSize: FONT_SIZES.md,
       fontWeight: FONT_WEIGHTS.semibold,
       color: colors.textMuted,
     },
     answerWord: {
+      flexShrink: 1,
+      textAlign: 'right',
       fontSize: FONT_SIZES.display,
       fontWeight: FONT_WEIGHTS.semibold,
       color: colors.arabicWord,
