@@ -8,12 +8,16 @@ export async function resetAllLearningProgress(
   await db.withTransactionAsync(async () => {
     await db.runAsync('DELETE FROM vocabulary_stats WHERE user_id = ?;', userId);
     await db.runAsync('DELETE FROM quiz_attempt WHERE user_id = ?;', userId);
-    await db.runAsync('DELETE FROM review_session;');
+    await db.runAsync('DELETE FROM review_attempt;');
     await db.runAsync(
       `UPDATE vocabulary_review
        SET review_level = 0,
            correct_count = 0,
            incorrect_count = 0,
+           state = 'new',
+           step_index = 0,
+           interval_days = 0,
+           ease_factor = 2.5,
            next_review_at = ?;`,
       resetAtIso,
     );

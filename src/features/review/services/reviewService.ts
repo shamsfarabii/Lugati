@@ -1,243 +1,178 @@
 import { getDatabase } from '@/db/database';
 import type { AppDatabase } from '@/db/types';
+import { createSerialQueue } from '@/features/quiz/utils/createSerialQueue';
+import { ANKI_CONFIG } from '@/features/review/constants';
 import {
+  countCardsByState,
   countQuizEligibleVocabulary,
-  findAttemptsForSession,
-  findIncompleteReviewSession,
-  findReviewSelectionCandidates,
-  findReviewSessionById,
+  countWordsIntroducedSince,
+  findCardByVocabularyId,
+  findEarliestDueAt,
+  findNextLearningCard,
+  findNextNewCard,
+  findNextReviewCard,
   insertReviewAttempt,
-  insertReviewSession,
-  markReviewSessionCompleted,
+  updateCardSchedule,
 } from '@/features/review/repositories/reviewRepository';
-import { reviewAttemptSubmissionSchema } from '@/features/review/schemas/reviewSchema';
+import { reviewAnswerSchema, type ReviewAnswer } from '@/features/review/schemas/reviewSchema';
 import { ReviewError } from '@/features/review/services/reviewErrors';
 import type {
-  ActiveReviewSession,
-  ReviewCard,
-  ReviewHomeState,
-  ReviewSession,
-  ReviewSessionPlanItem,
+  ReviewCounts,
+  ReviewDirection,
+  ReviewOverview,
+  ReviewQueue,
+  ScheduledCard,
 } from '@/features/review/types';
-import { assignReviewDirections } from '@/features/review/utils/assignReviewDirections';
-import { selectReviewVocabulary } from '@/features/review/utils/selectReviewVocabulary';
-import { countVocabulary, findVocabularyByIds } from '@/features/vocabulary/repositories/vocabularyRepository';
-import { createSerialQueue } from '@/features/quiz/utils/createSerialQueue';
+import { previewIntervals, scheduleCard } from '@/features/review/utils/ankiScheduler';
+import { countStudyDaysBetween, getStudyDayStart } from '@/features/review/utils/studyDay';
+import {
+  countVocabulary,
+  findVocabularyById,
+} from '@/features/vocabulary/repositories/vocabularyRepository';
 import { createId } from '@/utils/createId';
-import { toIsoNow } from '@/utils/dates';
 
-const enqueueReviewWrite = createSerialQueue();
+const enqueueReviewTask = createSerialQueue();
 
 async function getReviewDatabase(): Promise<AppDatabase> {
   return getDatabase();
 }
 
-function buildCardsFromPlan(
-  plan: ReviewSessionPlanItem[],
-  attemptedVocabularyIds: ReadonlySet<string>,
-  vocabularyById: Map<string, ReviewCard['vocabulary']>,
-): ReviewCard[] {
-  const cards: ReviewCard[] = [];
-
-  for (const item of plan) {
-    if (attemptedVocabularyIds.has(item.vocabularyId)) {
-      continue;
-    }
-
-    const vocabulary = vocabularyById.get(item.vocabularyId);
-    if (!vocabulary) {
-      continue;
-    }
-
-    cards.push({
-      vocabularyId: item.vocabularyId,
-      reviewDirection: item.reviewDirection,
-      vocabulary,
-    });
-  }
-
-  return cards;
+/** Each word has one schedule, so its two directions take turns. */
+function getReviewDirection(attemptCount: number): ReviewDirection {
+  return attemptCount % 2 === 0 ? 'arabic_to_meaning' : 'meaning_to_arabic';
 }
 
-async function loadActiveSession(
+function getLearnAheadIso(now: Date): string {
+  return new Date(now.getTime() + ANKI_CONFIG.learnAheadMinutes * 60 * 1000).toISOString();
+}
+
+async function getCounts(
   db: AppDatabase,
-  session: ReviewSession,
-): Promise<ActiveReviewSession | null> {
-  const attempts = await findAttemptsForSession(db, session.id);
-  const attemptedIds = new Set(attempts.map((attempt) => attempt.vocabularyId));
-
-  const remainingPlan = session.plan.filter((item) => !attemptedIds.has(item.vocabularyId));
-  if (remainingPlan.length === 0) {
-    if (!session.completedAt) {
-      await markReviewSessionCompleted(db, session.id, toIsoNow());
-    }
-    return null;
-  }
-
-  const vocabulary = await findVocabularyByIds(remainingPlan.map((item) => item.vocabularyId));
-  const vocabularyById = new Map(vocabulary.map((entry) => [entry.id, entry]));
-
-  const cards = buildCardsFromPlan(session.plan, attemptedIds, vocabularyById);
-  if (cards.length === 0) {
-    if (!session.completedAt) {
-      await markReviewSessionCompleted(db, session.id, toIsoNow());
-    }
-    return null;
-  }
+  now: Date,
+): Promise<{ counts: ReviewCounts; totalNew: number }> {
+  const byState = await countCardsByState(db, {
+    nowIso: now.toISOString(),
+    learnAheadIso: getLearnAheadIso(now),
+  });
+  const introducedToday = await countWordsIntroducedSince(db, getStudyDayStart(now).toISOString());
+  const newCardsLeft = Math.max(0, ANKI_CONFIG.newCardsPerDay - introducedToday);
 
   return {
-    session,
-    cards,
-    completedCount: attemptedIds.size,
+    counts: { ...byState, new: Math.min(byState.new, newCardsLeft) },
+    totalNew: byState.new,
   };
 }
 
-export async function getReviewHomeState(): Promise<ReviewHomeState> {
-  const db = await getReviewDatabase();
-  const [totalVocabulary, quizEligibleCount, incompleteSession] = await Promise.all([
-    countVocabulary(),
-    countQuizEligibleVocabulary(db),
-    findIncompleteReviewSession(db),
-  ]);
+/** Learning cards that are due come first, then reviews, then new words. */
+async function findNextCard(
+  db: AppDatabase,
+  counts: ReviewCounts,
+  now: Date,
+): Promise<ScheduledCard | null> {
+  const nowIso = now.toISOString();
 
-  const activeSession = incompleteSession
-    ? await loadActiveSession(db, incompleteSession)
-    : null;
+  return (
+    (await findNextLearningCard(db, nowIso)) ??
+    (await findNextReviewCard(db, nowIso)) ??
+    (counts.new > 0 ? await findNextNewCard(db) : null) ??
+    (await findNextLearningCard(db, getLearnAheadIso(now)))
+  );
+}
+
+function getDaysUntilNextReview(
+  counts: ReviewCounts,
+  totalNew: number,
+  earliestDueAt: string | null,
+  now: Date,
+): number | null {
+  if (counts.new + counts.learning + counts.review > 0) {
+    return null;
+  }
+
+  // New words held back by today's limit become available tomorrow.
+  if (totalNew > 0) {
+    return 1;
+  }
+
+  return earliestDueAt ? Math.max(1, countStudyDaysBetween(now, new Date(earliestDueAt))) : null;
+}
+
+export async function getReviewOverview(now: Date = new Date()): Promise<ReviewOverview> {
+  const db = await getReviewDatabase();
+  const [totalVocabulary, quizEligibleCount, { counts, totalNew }, earliestDueAt] =
+    await Promise.all([
+      countVocabulary(),
+      countQuizEligibleVocabulary(db),
+      getCounts(db, now),
+      findEarliestDueAt(db),
+    ]);
 
   return {
     totalVocabulary,
     quizEligibleCount,
-    activeSession,
+    counts,
+    daysUntilNextReview: getDaysUntilNextReview(counts, totalNew, earliestDueAt, now),
   };
 }
 
-export async function startDailyReview(cardCount: number): Promise<ActiveReviewSession> {
-  return enqueueReviewWrite(async () => {
+export async function getReviewQueue(now: Date = new Date()): Promise<ReviewQueue> {
+  return enqueueReviewTask(async () => {
     const db = await getReviewDatabase();
-    const totalVocabulary = await countVocabulary();
+    const { counts } = await getCounts(db, now);
+    const next = await findNextCard(db, counts, now);
 
-    if (totalVocabulary === 0) {
-      throw new ReviewError('Add vocabulary before starting a review.', 'no-vocabulary');
+    if (!next) {
+      return { card: null, counts };
     }
 
-    const incomplete = await findIncompleteReviewSession(db);
-    if (incomplete) {
-      const resumed = await loadActiveSession(db, incomplete);
-      if (resumed) {
-        return resumed;
-      }
-    }
-
-    const candidates = await findReviewSelectionCandidates(db);
-    const selectedIds = selectReviewVocabulary(candidates, cardCount);
-
-    if (selectedIds.length === 0) {
-      throw new ReviewError('Add vocabulary before starting a review.', 'no-vocabulary');
-    }
-
-    const directions = assignReviewDirections(selectedIds.length);
-    const plan: ReviewSessionPlanItem[] = selectedIds.map((vocabularyId, index) => ({
-      vocabularyId,
-      reviewDirection: directions[index],
-    }));
-
-    const session: ReviewSession = {
-      id: createId(),
-      startedAt: toIsoNow(),
-      completedAt: null,
-      plan,
-    };
-
-    await insertReviewSession(db, session);
-
-    const vocabulary = await findVocabularyByIds(selectedIds);
-    const vocabularyById = new Map(vocabulary.map((entry) => [entry.id, entry]));
-    const cards = buildCardsFromPlan(plan, new Set(), vocabularyById);
-
-    if (cards.length === 0) {
-      throw new ReviewError('Could not load vocabulary for this review.', 'write-failed');
+    const vocabulary = await findVocabularyById(next.vocabularyId);
+    if (!vocabulary) {
+      throw new ReviewError('Could not load the next word.', 'card-not-found');
     }
 
     return {
-      session,
-      cards,
-      completedCount: 0,
+      card: {
+        key: `${next.vocabularyId}-${next.attemptCount}`,
+        vocabularyId: next.vocabularyId,
+        reviewDirection: getReviewDirection(next.attemptCount),
+        vocabulary,
+        nextIntervals: previewIntervals(next.schedule, now),
+      },
+      counts,
     };
   });
 }
 
-export type ReviewResponseSubmission = {
-  sessionId: string;
-  vocabularyId: string;
-  result: 'known' | 'unknown';
-};
-
-export type ReviewResponseOutcome = {
-  sessionCompleted: boolean;
-  remainingCount: number;
-};
-
-export async function submitReviewResponse(
-  submission: ReviewResponseSubmission,
-): Promise<ReviewResponseOutcome> {
-  return enqueueReviewWrite(async () => {
-    const parsed = reviewAttemptSubmissionSchema.safeParse(submission);
+export async function submitReviewAnswer(
+  answer: ReviewAnswer,
+  now: Date = new Date(),
+): Promise<void> {
+  return enqueueReviewTask(async () => {
+    const parsed = reviewAnswerSchema.safeParse(answer);
     if (!parsed.success) {
-      throw new ReviewError(parsed.error.issues[0]?.message ?? 'Invalid review response.', 'invalid-submission');
+      throw new ReviewError(
+        parsed.error.issues[0]?.message ?? 'Invalid review answer.',
+        'invalid-submission',
+      );
     }
 
+    const { vocabularyId, rating } = parsed.data;
     const db = await getReviewDatabase();
-    const session = await findReviewSessionById(db, parsed.data.sessionId);
+    const card = await findCardByVocabularyId(db, vocabularyId);
 
-    if (!session || session.completedAt) {
-      throw new ReviewError('This review session is no longer available.', 'session-not-found');
+    if (!card) {
+      throw new ReviewError('This word is no longer in your vocabulary.', 'card-not-found');
     }
 
-    const planItem = session.plan.find((item) => item.vocabularyId === parsed.data.vocabularyId);
-    if (!planItem) {
-      throw new ReviewError('This card is not part of the current review.', 'card-not-found');
-    }
-
-    const existingAttempts = await findAttemptsForSession(db, session.id);
-    if (existingAttempts.some((attempt) => attempt.vocabularyId === parsed.data.vocabularyId)) {
-      throw new ReviewError('You already answered this card.', 'already-answered');
-    }
-
-    const reviewedAt = toIsoNow();
-    const { inserted } = await insertReviewAttempt(db, {
-      id: createId(),
-      sessionId: session.id,
-      vocabularyId: parsed.data.vocabularyId,
-      result: parsed.data.result,
-      reviewDirection: planItem.reviewDirection,
-      reviewedAt,
+    await db.withTransactionAsync(async () => {
+      await updateCardSchedule(db, vocabularyId, scheduleCard(card.schedule, rating, now));
+      await insertReviewAttempt(db, {
+        id: createId(),
+        vocabularyId,
+        rating,
+        reviewDirection: getReviewDirection(card.attemptCount),
+        reviewedAt: now.toISOString(),
+      });
     });
-
-    if (!inserted) {
-      throw new ReviewError('Could not save your answer. Please try again.', 'write-failed');
-    }
-
-    const attemptedCount = existingAttempts.length + 1;
-    const sessionCompleted = attemptedCount >= session.plan.length;
-
-    if (sessionCompleted) {
-      await markReviewSessionCompleted(db, session.id, reviewedAt);
-    }
-
-    return {
-      sessionCompleted,
-      remainingCount: Math.max(session.plan.length - attemptedCount, 0),
-    };
   });
-}
-
-export async function getActiveReviewSession(sessionId: string): Promise<ActiveReviewSession | null> {
-  const db = await getReviewDatabase();
-  const session = await findReviewSessionById(db, sessionId);
-
-  if (!session || session.completedAt) {
-    return null;
-  }
-
-  return loadActiveSession(db, session);
 }

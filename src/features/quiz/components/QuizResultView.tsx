@@ -1,11 +1,14 @@
+import { useState } from 'react';
 import { ScrollView, StyleSheet, Text, View } from 'react-native';
 
+import { HarakahToggle } from '@/components/ui/HarakahToggle';
 import { PrimaryButton } from '@/components/ui/PrimaryButton';
 import { type ThemeColors, BORDER_RADIUS, FONT_SIZES, FONT_WEIGHTS, SPACING } from '@/constants/theme';
 import { useThemedStyles } from '@/theme/useThemedStyles';
 import type { QuizAnswerRecord, QuizResult } from '@/features/quiz/types/quiz.types';
 import { createShadow } from '@/helpers/styleHelpers';
 import { commonStyles } from '@/styles/commonStyles';
+import { formatArabic } from '@/utils/harakah';
 
 type QuizResultViewProps = {
   result: QuizResult;
@@ -27,6 +30,7 @@ export function QuizResultView({
   onBackToVocabulary,
 }: QuizResultViewProps) {
   const styles = useThemedStyles(createStyles);
+  const [isHarakahShown, setIsHarakahShown] = useState(false);
 
   const { attempt, answers, accuracyPercent } = result;
 
@@ -55,30 +59,30 @@ export function QuizResultView({
           </View>
         </View>
 
-        <Text style={styles.sectionTitle}>Your answers</Text>
+        <View
+          style={[
+            commonStyles.row,
+            commonStyles.spaceBetween,
+            commonStyles.alignCenter,
+            styles.sectionHeader,
+          ]}
+        >
+          <Text style={styles.sectionTitle}>Your answers</Text>
+          <HarakahToggle
+            texts={answers.map((answer) => answer.promptWord)}
+            isShown={isHarakahShown}
+            onChange={setIsHarakahShown}
+          />
+        </View>
 
         <View style={styles.answerList}>
           {answers.map((answer, index) => (
-            <View
+            <AnswerRow
               key={`${answer.position}-${answer.promptWord}`}
-              style={[styles.answerRow, index !== answers.length - 1 && styles.answerRowBorder]}
-            >
-              <View style={[commonStyles.row, commonStyles.spaceBetween, commonStyles.alignCenter]}>
-                <Text style={styles.answerIndex}>{answer.position + 1}.</Text>
-                <Text style={styles.answerWord}>{answer.promptWord}</Text>
-              </View>
-
-              <Text style={styles.answerLine}>
-                Your answer: <Text style={styles.answerValue}>{answer.selectedAnswer ?? 'No answer'}</Text>
-              </Text>
-              <Text style={styles.answerLine}>
-                Correct answer: <Text style={styles.answerValue}>{answer.correctAnswer}</Text>
-              </Text>
-
-              <Text style={[styles.verdict, answer.wasCorrect ? styles.verdictCorrect : styles.verdictWrong]}>
-                {answerVerdict(answer)}
-              </Text>
-            </View>
+              answer={answer}
+              isHarakahShown={isHarakahShown}
+              isLast={index === answers.length - 1}
+            />
           ))}
         </View>
       </ScrollView>
@@ -91,6 +95,38 @@ export function QuizResultView({
           variant="secondary"
         />
       </View>
+    </View>
+  );
+}
+
+type AnswerRowProps = {
+  answer: QuizAnswerRecord;
+  isHarakahShown: boolean;
+  isLast: boolean;
+};
+
+function AnswerRow({ answer, isHarakahShown, isLast }: AnswerRowProps) {
+  const styles = useThemedStyles(createStyles);
+
+  return (
+    <View
+      style={[styles.answerRow, !isLast && styles.answerRowBorder]}
+    >
+      <View style={[commonStyles.row, commonStyles.spaceBetween, commonStyles.alignCenter]}>
+        <Text style={styles.answerIndex}>{answer.position + 1}.</Text>
+        <Text style={styles.answerWord}>{formatArabic(answer.promptWord, isHarakahShown)}</Text>
+      </View>
+
+      <Text style={styles.answerLine}>
+        Your answer: <Text style={styles.answerValue}>{answer.selectedAnswer ?? 'No answer'}</Text>
+      </Text>
+      <Text style={styles.answerLine}>
+        Correct answer: <Text style={styles.answerValue}>{answer.correctAnswer}</Text>
+      </Text>
+
+      <Text style={[styles.verdict, answer.wasCorrect ? styles.verdictCorrect : styles.verdictWrong]}>
+        {answerVerdict(answer)}
+      </Text>
     </View>
   );
 }
@@ -141,11 +177,15 @@ function createStyles(colors: ThemeColors) {
       fontSize: FONT_SIZES.sm,
       color: colors.textMuted,
     },
+    sectionHeader: {
+      gap: SPACING.sm,
+      marginBottom: SPACING.sm,
+    },
     sectionTitle: {
+      flexShrink: 1,
       fontSize: FONT_SIZES.xxl,
       fontWeight: FONT_WEIGHTS.bold,
       color: colors.text,
-      marginBottom: SPACING.sm,
     },
     answerList: {
       borderRadius: BORDER_RADIUS.xxl,
@@ -163,11 +203,14 @@ function createStyles(colors: ThemeColors) {
       borderBottomColor: colors.borderLight,
     },
     answerIndex: {
+      marginRight: SPACING.sm,
       fontSize: FONT_SIZES.md,
       fontWeight: FONT_WEIGHTS.semibold,
       color: colors.textMuted,
     },
     answerWord: {
+      flexShrink: 1,
+      textAlign: 'right',
       fontSize: FONT_SIZES.display,
       fontWeight: FONT_WEIGHTS.semibold,
       color: colors.arabicWord,

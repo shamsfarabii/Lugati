@@ -1,6 +1,6 @@
 import { Image } from 'expo-image';
 import { router, useFocusEffect } from 'expo-router';
-import { useCallback, useState, type ReactNode } from 'react';
+import { useCallback, useRef, useState, type ReactNode } from 'react';
 import {
   ActivityIndicator,
   Pressable,
@@ -12,6 +12,7 @@ import {
 } from 'react-native';
 
 import { AppIcon, type AppIconName } from '@/components/ui/AppIcon';
+import { HarakahToggle } from '@/components/ui/HarakahToggle';
 import { PrimaryButton } from '@/components/ui/PrimaryButton';
 import { ScreenHeader } from '@/components/ui/ScreenHeader';
 import { ScreenScaffold } from '@/components/ui/ScreenScaffold';
@@ -19,153 +20,115 @@ import { type ThemeColors, BORDER_RADIUS, FONT_SIZES, FONT_WEIGHTS, ICON_SIZES, 
 import { useThemedStyles } from '@/theme/useThemedStyles';
 import { useTheme } from '@/theme/useTheme';
 import { MAX_VOCABULARY_EXAMPLES } from '@/features/vocabulary/constants';
+import type { VocabularyExample } from '@/features/vocabulary/types';
+import { RatingButton } from '@/features/review/components/RatingButton';
+import { REVIEW_RATINGS } from '@/features/review/constants';
 import { toReviewErrorMessage } from '@/features/review/services/reviewErrors';
-import {
-  getActiveReviewSession,
-  submitReviewResponse,
-} from '@/features/review/services/reviewService';
-import type { ActiveReviewSession, ReviewResult } from '@/features/review/types';
+import { getReviewQueue, submitReviewAnswer } from '@/features/review/services/reviewService';
+import type { ReviewCard, ReviewQueue, ReviewRating } from '@/features/review/types';
 import { createShadow } from '@/helpers/styleHelpers';
 import { appAlert } from '@/utils/appAlert';
+import { formatArabic } from '@/utils/harakah';
 import { commonStyles } from '@/styles/commonStyles';
 
-type ReviewSessionScreenProps = {
-  sessionId: string;
-};
-
-type ReviewCardItem = ActiveReviewSession['cards'][number];
-
 type SessionTally = {
-  known: number;
-  unknown: number;
+  remembered: number;
+  forgotten: number;
 };
 
 const CONTENT_MAX_WIDTH = 640;
 const COMPACT_MAX_WIDTH = 360;
 const MAX_FONT_SCALE = 1.4;
 
-function displayPromptText(card: ReviewCardItem): string {
+function displayPromptText(card: ReviewCard, showHarakah: boolean): string {
   const { vocabulary, reviewDirection } = card;
   if (reviewDirection === 'arabic_to_meaning') {
-    return vocabulary.arabicWord.trim() || '—';
+    return formatArabic(vocabulary.arabicWord.trim(), showHarakah) || '—';
   }
 
   return vocabulary.meaning.trim() || '—';
 }
 
-function displayAnswerText(card: ReviewCardItem): string {
+function displayAnswerText(card: ReviewCard, showHarakah: boolean): string {
   const { vocabulary, reviewDirection } = card;
   if (reviewDirection === 'arabic_to_meaning') {
     return vocabulary.meaning.trim() || '—';
   }
 
-  return vocabulary.arabicWord.trim() || '—';
+  return formatArabic(vocabulary.arabicWord.trim(), showHarakah) || '—';
 }
 
-export function ReviewSessionScreen({ sessionId }: ReviewSessionScreenProps) {
+export function ReviewSessionScreen() {
   const { colors } = useTheme();
   const styles = useThemedStyles(createStyles);
 
-  const [sessionState, setSessionState] = useState<ActiveReviewSession | null>(null);
-  const [isLoading, setIsLoading] = useState(true);
+  const [queue, setQueue] = useState<ReviewQueue | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [isRevealed, setIsRevealed] = useState(false);
-  const [submittingResult, setSubmittingResult] = useState<ReviewResult | null>(null);
+  // Both hold a card key, so every new card starts hidden and without harakah.
+  const [revealedCardKey, setRevealedCardKey] = useState<string | null>(null);
+  const [harakahCardKey, setHarakahCardKey] = useState<string | null>(null);
+  const [isSubmitting, setIsSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
-  const [isCompleted, setIsCompleted] = useState(false);
-  const [completedTotal, setCompletedTotal] = useState<number | null>(null);
-  const [tally, setTally] = useState<SessionTally>({ known: 0, unknown: 0 });
+  const [tally, setTally] = useState<SessionTally>({ remembered: 0, forgotten: 0 });
+  // Set at once, unlike state, so a fast double tap cannot answer a card twice.
+  const isSubmittingRef = useRef(false);
 
   const { width } = useWindowDimensions();
   const isCompact = width < COMPACT_MAX_WIDTH;
 
-  const isSubmitting = submittingResult !== null;
-
-  const loadSession = useCallback(async () => {
-    setIsLoading(true);
+  const loadQueue = useCallback(async () => {
     setLoadError(null);
 
     try {
-      const active = await getActiveReviewSession(sessionId);
-      if (!active) {
-        setIsCompleted(true);
-        setSessionState(null);
-        return;
-      }
-
-      setSessionState(active);
-      setIsCompleted(false);
+      setQueue(await getReviewQueue());
     } catch (error: unknown) {
-      setLoadError(toReviewErrorMessage(error, 'Could not load this review session.'));
-    } finally {
-      setIsLoading(false);
+      setLoadError(toReviewErrorMessage(error, 'Could not load your review.'));
     }
-  }, [sessionId]);
+  }, []);
 
   useFocusEffect(
     useCallback(() => {
-      void loadSession();
-    }, [loadSession]),
+      void loadQueue();
+    }, [loadQueue]),
   );
 
-  const currentCard = sessionState?.cards[0] ?? null;
+  const currentCard = queue?.card ?? null;
+  const isRevealed = currentCard !== null && revealedCardKey === currentCard.key;
+  const answered = tally.remembered + tally.forgotten;
 
   const handleReveal = () => {
-    if (!currentCard || isRevealed) {
+    if (currentCard) {
+      setRevealedCardKey(currentCard.key);
+    }
+  };
+
+  const handleRating = async (rating: ReviewRating) => {
+    if (!currentCard || !isRevealed || isSubmittingRef.current) {
       return;
     }
 
-    setIsRevealed(true);
-  };
-
-  const finishSession = (total: number) => {
-    setCompletedTotal(total);
-    setIsCompleted(true);
-    setSessionState(null);
-  };
-
-  const handleResponse = async (result: ReviewResult) => {
-    if (!currentCard || !sessionState || !isRevealed || isSubmitting) {
-      return;
-    }
-
-    setSubmittingResult(result);
+    isSubmittingRef.current = true;
+    setIsSubmitting(true);
     setSubmitError(null);
 
     try {
-      const outcome = await submitReviewResponse({
-        sessionId: sessionState.session.id,
-        vocabularyId: currentCard.vocabularyId,
-        result,
-      });
+      await submitReviewAnswer({ vocabularyId: currentCard.vocabularyId, rating });
 
-      setTally((prev) => ({ ...prev, [result]: prev[result] + 1 }));
-      const total = sessionState.session.plan.length;
-
-      if (outcome.sessionCompleted) {
-        finishSession(total);
-        return;
-      }
-
-      const nextSession = await getActiveReviewSession(sessionState.session.id);
-      if (!nextSession) {
-        finishSession(total);
-        return;
-      }
-
-      setSessionState(nextSession);
-      setIsRevealed(false);
+      const outcome = rating === 'again' ? 'forgotten' : 'remembered';
+      setTally((prev) => ({ ...prev, [outcome]: prev[outcome] + 1 }));
+      await loadQueue();
     } catch (error: unknown) {
       setSubmitError(toReviewErrorMessage(error, 'Could not save your answer.'));
     } finally {
-      setSubmittingResult(null);
+      isSubmittingRef.current = false;
+      setIsSubmitting(false);
     }
   };
 
   const confirmExit = () => {
     appAlert(
       'Leave this review?',
-      'Your progress is saved. You can continue later from the home screen.',
+      'Your progress is saved. You can continue any time.',
       [
         { text: 'Stay', style: 'cancel' },
         { text: 'Leave', style: 'destructive', onPress: () => router.back() },
@@ -182,14 +145,6 @@ export function ReviewSessionScreen({ sessionId }: ReviewSessionScreenProps) {
     </ScreenScaffold>
   );
 
-  if (isLoading && !sessionState) {
-    return renderShell(
-      <View style={[commonStyles.grow, commonStyles.centered]}>
-        <ActivityIndicator color={colors.primary} />
-      </View>,
-    );
-  }
-
   if (loadError) {
     return renderShell(
       <StateView
@@ -199,35 +154,39 @@ export function ReviewSessionScreen({ sessionId }: ReviewSessionScreenProps) {
         title="Could not open review"
         body={loadError}
       >
-        <PrimaryButton label="Try again" onPress={() => void loadSession()} />
+        <PrimaryButton label="Try again" onPress={() => void loadQueue()} />
       </StateView>,
     );
   }
 
-  if (isCompleted) {
-    const answered = tally.known + tally.unknown;
-    const knownPercent = answered > 0 ? Math.round((tally.known / answered) * 100) : null;
+  if (!queue) {
+    return renderShell(
+      <View style={[commonStyles.grow, commonStyles.centered]}>
+        <ActivityIndicator color={colors.primary} />
+      </View>,
+    );
+  }
+
+  if (!currentCard) {
+    const rememberedPercent = answered > 0 ? Math.round((tally.remembered / answered) * 100) : null;
 
     return renderShell(
       <StateView
         icon="checkmarkCircle"
-        title="Review complete"
-        body="Nice work! Reviewed words can now appear in quizzes. Come back tomorrow to keep them fresh."
+        title="All done for today"
+        body="Nice work! Each word will come back when it is due. Reviewed words can now appear in quizzes."
       >
         {answered > 0 ? (
           <View style={[commonStyles.row, styles.summary]}>
-            <SummaryStat
-              label="Reviewed"
-              value={String(completedTotal ?? answered)}
-            />
-            <SummaryStat label="Knew" value={String(tally.known)} tone="success" />
-            <SummaryStat label="Still learning" value={String(tally.unknown)} tone="danger" />
+            <SummaryStat label="Answers" value={String(answered)} />
+            <SummaryStat label="Remembered" value={String(tally.remembered)} tone="success" />
+            <SummaryStat label="Again" value={String(tally.forgotten)} tone="danger" />
           </View>
         ) : null}
 
-        {knownPercent !== null ? (
+        {rememberedPercent !== null ? (
           <Text style={styles.summaryCaption} maxFontSizeMultiplier={MAX_FONT_SCALE}>
-            You recalled {knownPercent}% of the words you answered this session.
+            You remembered {rememberedPercent}% of the cards you answered this session.
           </Text>
         ) : null}
 
@@ -255,24 +214,20 @@ export function ReviewSessionScreen({ sessionId }: ReviewSessionScreenProps) {
     );
   }
 
-  if (!sessionState || !currentCard) {
-    return renderShell(
-      <StateView
-        icon="checkmarkCircle"
-        title="Nothing left to review"
-        body="This session has no remaining cards."
-      >
-        <PrimaryButton label="Back to Home" onPress={() => router.replace('/')} />
-      </StateView>,
-    );
-  }
-
-  const total = sessionState.session.plan.length;
-  const position = Math.min(sessionState.completedCount + 1, total);
-  const progressPercent = total > 0 ? (sessionState.completedCount / total) * 100 : 0;
+  const { counts } = queue;
+  const remaining = counts.new + counts.learning + counts.review;
+  const progressPercent = (answered / (answered + remaining)) * 100;
 
   const isArabicPrompt = currentCard.reviewDirection === 'arabic_to_meaning';
+  const isHarakahShown = harakahCardKey === currentCard.key;
+  const promptText = displayPromptText(currentCard, isHarakahShown);
+  const answerText = displayAnswerText(currentCard, isHarakahShown);
   const examples = currentCard.vocabulary.examples.slice(0, MAX_VOCABULARY_EXAMPLES);
+  // One toggle covers all Arabic on the card, counting only what is already visible.
+  const visibleArabicTexts = [
+    ...(isArabicPrompt || isRevealed ? [currentCard.vocabulary.arabicWord] : []),
+    ...(isRevealed ? examples.map((example) => example.sentence) : []),
+  ];
   const hasDescription = Boolean(currentCard.vocabulary.description?.trim());
   const hasImage = Boolean(currentCard.vocabulary.imageUri?.trim());
   const hasDetails = hasImage || examples.length > 0 || hasDescription;
@@ -285,88 +240,99 @@ export function ReviewSessionScreen({ sessionId }: ReviewSessionScreenProps) {
       <View style={styles.progressBlock}>
         <View style={[commonStyles.row, commonStyles.spaceBetween, commonStyles.alignCenter]}>
           <Text style={styles.progressLabel} maxFontSizeMultiplier={MAX_FONT_SCALE}>
-            Card {position} of {total}
+            {remaining} {remaining === 1 ? 'card' : 'cards'} left
           </Text>
-          <View style={[commonStyles.row, styles.tally]}>
-            <TallyPill icon="checkmarkCircle" value={tally.known} tone="success" />
-            <TallyPill icon="xmark" value={tally.unknown} tone="danger" />
+          <View style={[commonStyles.row, styles.counts]}>
+            <CountPill label="New" value={counts.new} />
+            <CountPill label="Learning" value={counts.learning} />
+            <CountPill label="Review" value={counts.review} />
           </View>
         </View>
         <View
           style={styles.progressTrack}
           accessibilityRole="progressbar"
-          accessibilityLabel={`Card ${position} of ${total}`}
-          accessibilityValue={{ min: 0, max: total, now: sessionState.completedCount }}
+          accessibilityLabel={`${remaining} cards left`}
+          accessibilityValue={{ min: 0, max: answered + remaining, now: answered }}
         >
           <View style={[styles.progressFill, { width: `${progressPercent}%` }]} />
         </View>
       </View>
 
       <ScrollView
-        key={currentCard.vocabularyId}
+        key={currentCard.key}
         style={commonStyles.grow}
         contentContainerStyle={styles.scrollContent}
         showsVerticalScrollIndicator={false}
       >
-        <Pressable
-          onPress={handleReveal}
-          disabled={isRevealed}
-          accessibilityRole="button"
-          accessibilityLabel={
-            isRevealed
-              ? `${displayPromptText(currentCard)}. Answer: ${displayAnswerText(currentCard)}`
-              : `${displayPromptText(currentCard)}. Tap to reveal the answer`
-          }
-          style={({ pressed }) => [
-            styles.flashcard,
-            isCompact && styles.flashcardCompact,
-            pressed && !isRevealed && styles.flashcardPressed,
-          ]}
-        >
-          <View style={[commonStyles.row, commonStyles.alignCenter, styles.directionChip]}>
-            <Text style={styles.directionChipText} maxFontSizeMultiplier={MAX_FONT_SCALE}>
-              {isArabicPrompt ? 'Arabic → Meaning' : 'Meaning → Arabic'}
-            </Text>
-          </View>
-
-          <Text style={styles.promptHint} maxFontSizeMultiplier={MAX_FONT_SCALE}>
-            {promptHint}
-          </Text>
-
-          <Text
-            style={[
-              isArabicPrompt ? styles.promptArabic : styles.promptMeaning,
-              isCompact && (isArabicPrompt ? styles.promptArabicCompact : styles.promptMeaningCompact),
+        {/* The toggle sits beside the card, not inside it, so screen readers can reach it. */}
+        <View>
+          <Pressable
+            onPress={handleReveal}
+            disabled={isRevealed}
+            accessibilityRole="button"
+            accessibilityLabel={
+              isRevealed
+                ? `${promptText}. Answer: ${answerText}`
+                : `${promptText}. Tap to reveal the answer`
+            }
+            style={({ pressed }) => [
+              styles.flashcard,
+              isCompact && styles.flashcardCompact,
+              pressed && !isRevealed && styles.flashcardPressed,
             ]}
-            maxFontSizeMultiplier={1.3}
           >
-            {displayPromptText(currentCard)}
-          </Text>
+            <View style={[commonStyles.row, commonStyles.alignCenter, styles.directionChip]}>
+              <Text style={styles.directionChipText} maxFontSizeMultiplier={MAX_FONT_SCALE}>
+                {isArabicPrompt ? 'Arabic → Meaning' : 'Meaning → Arabic'}
+              </Text>
+            </View>
 
-          {!isRevealed ? (
-            <View style={[commonStyles.row, commonStyles.centered, styles.revealPlaceholder]}>
-              <AppIcon name="eye" size={ICON_SIZES.md} color={colors.primary} />
-              <Text style={styles.revealHint} maxFontSizeMultiplier={MAX_FONT_SCALE}>
-                Tap to reveal the answer
-              </Text>
-            </View>
-          ) : (
-            <View style={styles.answerBlock}>
-              <Text style={styles.answerLabel} maxFontSizeMultiplier={MAX_FONT_SCALE}>
-                Answer
-              </Text>
-              <Text
-                style={[
-                  isArabicPrompt ? styles.answerMeaning : styles.answerArabic,
-                  isCompact && styles.answerCompact,
-                ]}
-                maxFontSizeMultiplier={1.3}
-              >
-                {displayAnswerText(currentCard)}
-              </Text>
-            </View>
-          )}
-        </Pressable>
+            <Text style={styles.promptHint} maxFontSizeMultiplier={MAX_FONT_SCALE}>
+              {promptHint}
+            </Text>
+
+            <Text
+              style={[
+                isArabicPrompt ? styles.promptArabic : styles.promptMeaning,
+                isCompact && (isArabicPrompt ? styles.promptArabicCompact : styles.promptMeaningCompact),
+              ]}
+              maxFontSizeMultiplier={1.3}
+            >
+              {promptText}
+            </Text>
+
+            {!isRevealed ? (
+              <View style={[commonStyles.row, commonStyles.centered, styles.revealPlaceholder]}>
+                <AppIcon name="eye" size={ICON_SIZES.md} color={colors.primary} />
+                <Text style={styles.revealHint} maxFontSizeMultiplier={MAX_FONT_SCALE}>
+                  Tap to reveal the answer
+                </Text>
+              </View>
+            ) : (
+              <View style={styles.answerBlock}>
+                <Text style={styles.answerLabel} maxFontSizeMultiplier={MAX_FONT_SCALE}>
+                  Answer
+                </Text>
+                <Text
+                  style={[
+                    isArabicPrompt ? styles.answerMeaning : styles.answerArabic,
+                    isCompact && styles.answerCompact,
+                  ]}
+                  maxFontSizeMultiplier={1.3}
+                >
+                  {answerText}
+                </Text>
+              </View>
+            )}
+          </Pressable>
+
+          <HarakahToggle
+            texts={visibleArabicTexts}
+            isShown={isHarakahShown}
+            onChange={(isShown) => setHarakahCardKey(isShown ? currentCard.key : null)}
+            style={styles.harakahToggle}
+          />
+        </View>
 
         {isRevealed && hasDetails ? (
           <View style={styles.details}>
@@ -384,22 +350,12 @@ export function ReviewSessionScreen({ sessionId }: ReviewSessionScreenProps) {
             {examples.length > 0 ? (
               <DetailSection title="Examples">
                 {examples.map((example, index) => (
-                  <View
+                  <ExampleItem
                     key={`${index}-${example.sentence}`}
-                    style={[
-                      styles.exampleRow,
-                      index !== examples.length - 1 && styles.exampleRowBorder,
-                    ]}
-                  >
-                    <Text style={styles.exampleSentence} maxFontSizeMultiplier={MAX_FONT_SCALE}>
-                      {example.sentence}
-                    </Text>
-                    {example.meaning?.trim() ? (
-                      <Text style={styles.exampleMeaning} maxFontSizeMultiplier={MAX_FONT_SCALE}>
-                        {example.meaning}
-                      </Text>
-                    ) : null}
-                  </View>
+                    example={example}
+                    isHarakahShown={isHarakahShown}
+                    isLast={index === examples.length - 1}
+                  />
                 ))}
               </DetailSection>
             ) : null}
@@ -435,38 +391,18 @@ export function ReviewSessionScreen({ sessionId }: ReviewSessionScreenProps) {
         ) : (
           <>
             <Text style={styles.footerPrompt} maxFontSizeMultiplier={MAX_FONT_SCALE}>
-              Did you remember it?
+              How well did you remember it?
             </Text>
-            <View style={[styles.responseRow, isCompact && styles.responseRowCompact]}>
-              <PrimaryButton
-                label="Didn't know"
-                variant="danger"
-                onPress={() => void handleResponse('unknown')}
-                disabled={isSubmitting && submittingResult !== 'unknown'}
-                loading={submittingResult === 'unknown'}
-                leading={
-                  submittingResult === 'unknown' ? null : (
-                    <AppIcon name="xmark" size={ICON_SIZES.sm} color={colors.danger} weight="bold" />
-                  )
-                }
-                style={styles.responseButton}
-              />
-              <PrimaryButton
-                label="Knew it"
-                onPress={() => void handleResponse('known')}
-                disabled={isSubmitting && submittingResult !== 'known'}
-                loading={submittingResult === 'known'}
-                leading={
-                  submittingResult === 'known' ? null : (
-                    <AppIcon
-                      name="checkmarkCircle"
-                      size={ICON_SIZES.md}
-                      color={colors.textOnPrimary}
-                    />
-                  )
-                }
-                style={styles.responseButton}
-              />
+            <View style={[commonStyles.row, styles.ratingRow]}>
+              {REVIEW_RATINGS.map((rating) => (
+                <RatingButton
+                  key={rating}
+                  rating={rating}
+                  interval={currentCard.nextIntervals[rating]}
+                  disabled={isSubmitting}
+                  onPress={() => void handleRating(rating)}
+                />
+              ))}
             </View>
           </>
         )}
@@ -478,24 +414,13 @@ export function ReviewSessionScreen({ sessionId }: ReviewSessionScreenProps) {
 
 type Tone = 'success' | 'danger';
 
-function TallyPill({ icon, value, tone }: { icon: AppIconName; value: number; tone: Tone }) {
-  const { colors } = useTheme();
+function CountPill({ label, value }: { label: string; value: number }) {
   const styles = useThemedStyles(createStyles);
-  const color = tone === 'success' ? colors.primary : colors.danger;
 
   return (
-    <View
-      style={[
-        commonStyles.row,
-        commonStyles.alignCenter,
-        styles.tallyPill,
-        tone === 'success' ? styles.tallyPillSuccess : styles.tallyPillDanger,
-      ]}
-      accessibilityLabel={`${value} ${tone === 'success' ? 'known' : 'not known'}`}
-    >
-      <AppIcon name={icon} size={ICON_SIZES.sm - 4} color={color} weight="bold" />
-      <Text style={[styles.tallyText, { color }]} maxFontSizeMultiplier={MAX_FONT_SCALE}>
-        {value}
+    <View style={styles.countPill} accessible accessibilityLabel={`${label}: ${value}`}>
+      <Text style={styles.countPillText} maxFontSizeMultiplier={1.2}>
+        {label} {value}
       </Text>
     </View>
   );
@@ -538,6 +463,29 @@ function DetailSection({ title, children }: { title: string; children: ReactNode
         {title}
       </Text>
       <View style={styles.detailCard}>{children}</View>
+    </View>
+  );
+}
+
+type ExampleItemProps = {
+  example: VocabularyExample;
+  isHarakahShown: boolean;
+  isLast: boolean;
+};
+
+function ExampleItem({ example, isHarakahShown, isLast }: ExampleItemProps) {
+  const styles = useThemedStyles(createStyles);
+
+  return (
+    <View style={[styles.exampleRow, !isLast && styles.exampleRowBorder]}>
+      <Text style={styles.exampleSentence} maxFontSizeMultiplier={MAX_FONT_SCALE}>
+        {formatArabic(example.sentence, isHarakahShown)}
+      </Text>
+      {example.meaning?.trim() ? (
+        <Text style={styles.exampleMeaning} maxFontSizeMultiplier={MAX_FONT_SCALE}>
+          {example.meaning}
+        </Text>
+      ) : null}
     </View>
   );
 }
@@ -616,24 +564,22 @@ function createStyles(colors: ThemeColors) {
       fontWeight: FONT_WEIGHTS.semibold,
       color: colors.text,
     },
-    tally: {
+    counts: {
+      flexShrink: 1,
+      flexWrap: 'wrap',
+      justifyContent: 'flex-end',
       gap: SPACING.xs + 2,
     },
-    tallyPill: {
-      gap: SPACING.xs,
+    countPill: {
       paddingHorizontal: SPACING.sm,
       paddingVertical: 3,
       borderRadius: BORDER_RADIUS.round,
+      backgroundColor: colors.surfaceMuted,
     },
-    tallyPillSuccess: {
-      backgroundColor: colors.surfaceSuccess,
-    },
-    tallyPillDanger: {
-      backgroundColor: colors.surfaceDanger,
-    },
-    tallyText: {
-      fontSize: FONT_SIZES.sm,
-      fontWeight: FONT_WEIGHTS.bold,
+    countPillText: {
+      fontSize: FONT_SIZES.xs,
+      fontWeight: FONT_WEIGHTS.semibold,
+      color: colors.primary,
     },
     progressTrack: {
       height: SIZES.quizTimerTrackHeight + 2,
@@ -683,6 +629,11 @@ function createStyles(colors: ThemeColors) {
       fontSize: FONT_SIZES.xs,
       fontWeight: FONT_WEIGHTS.semibold,
       color: colors.primary,
+    },
+    harakahToggle: {
+      position: 'absolute',
+      top: SPACING.md,
+      right: SPACING.md,
     },
     promptHint: {
       marginTop: SPACING.xl,
@@ -852,16 +803,8 @@ function createStyles(colors: ThemeColors) {
       fontSize: FONT_SIZES.sm,
       color: colors.danger,
     },
-    responseRow: {
-      flexDirection: 'row',
-      gap: SPACING.sm + 2,
-    },
-    responseRowCompact: {
-      flexDirection: 'column',
-    },
-    responseButton: {
-      flex: 1,
-      paddingHorizontal: SPACING.sm + 2,
+    ratingRow: {
+      gap: SPACING.sm,
     },
 
     state: {

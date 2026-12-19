@@ -1,6 +1,8 @@
 import { router } from 'expo-router';
+import { useState } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
 
+import { HarakahToggle } from '@/components/ui/HarakahToggle';
 import { PrimaryButton } from '@/components/ui/PrimaryButton';
 import { ScreenHeader } from '@/components/ui/ScreenHeader';
 import { ScreenScaffold } from '@/components/ui/ScreenScaffold';
@@ -16,6 +18,7 @@ import { useQuiz } from '@/features/quiz/hooks/useQuiz';
 import type { QuizOptionState } from '@/features/quiz/components/QuizOptionButton';
 import { createShadow } from '@/helpers/styleHelpers';
 import { appAlert } from '@/utils/appAlert';
+import { formatArabic } from '@/utils/harakah';
 import { commonStyles } from '@/styles/commonStyles';
 
 const OPTION_LETTERS = ['A', 'B', 'C', 'D', 'E', 'F'];
@@ -29,6 +32,8 @@ export function QuizSessionScreen({ questionCount }: QuizSessionScreenProps) {
   const styles = useThemedStyles(createStyles);
 
   const quiz = useQuiz(questionCount);
+  // Holds the question whose word shows harakah, so every new question starts without it.
+  const [harakahQuestionId, setHarakahQuestionId] = useState<string | null>(null);
 
   const {
     currentQuestion,
@@ -134,8 +139,20 @@ export function QuizSessionScreen({ questionCount }: QuizSessionScreenProps) {
           />
 
           <View style={[styles.promptCard, commonStyles.centered]}>
-            <Text style={styles.prompt}>What does this word mean?</Text>
-            <Text style={styles.arabicWord}>{currentQuestion.promptWord}</Text>
+            <View style={[commonStyles.row, commonStyles.centered, styles.promptHeader]}>
+              <Text style={styles.prompt}>What does this word mean?</Text>
+              <HarakahToggle
+                texts={[currentQuestion.promptWord]}
+                isShown={harakahQuestionId === currentQuestion.id}
+                onChange={(isShown) => setHarakahQuestionId(isShown ? currentQuestion.id : null)}
+              />
+            </View>
+            <Text style={styles.arabicWord}>
+              {formatArabic(
+                currentQuestion.promptWord,
+                harakahQuestionId === currentQuestion.id,
+              )}
+            </Text>
           </View>
 
           <View style={styles.options}>
@@ -218,10 +235,14 @@ function createStyles(colors: ThemeColors) {
       marginBottom: SPACING.lg,
       ...cardShadow,
     },
+    promptHeader: {
+      flexWrap: 'wrap',
+      gap: SPACING.sm,
+      marginBottom: SPACING.sm,
+    },
     prompt: {
       fontSize: FONT_SIZES.md,
       color: colors.textMuted,
-      marginBottom: SPACING.sm,
     },
     arabicWord: {
       fontSize: 40,

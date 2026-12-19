@@ -24,7 +24,6 @@ type ActionCardProps = {
   onPress: () => void;
   isWide: boolean;
   disabled?: boolean;
-  progressPercent?: number | null;
 };
 
 export function ActionCard({
@@ -36,7 +35,6 @@ export function ActionCard({
   onPress,
   isWide,
   disabled = false,
-  progressPercent = null,
 }: ActionCardProps) {
   const { colors } = useTheme();
   const styles = useThemedStyles(createStyles);
@@ -73,16 +71,6 @@ export function ActionCard({
           </Text>
         </View>
       </View>
-
-      {progressPercent !== null ? (
-        <View
-          style={styles.progressTrack}
-          accessibilityRole="progressbar"
-          accessibilityValue={{ min: 0, max: 100, now: progressPercent }}
-        >
-          <View style={[styles.progressFill, { width: `${progressPercent}%` }]} />
-        </View>
-      ) : null}
 
       <Pressable
         accessibilityRole="button"
@@ -156,17 +144,6 @@ function createStyles(colors: ThemeColors) {
       marginTop: 3,
       fontSize: FONT_SIZES.md,
       color: colors.textMuted,
-    },
-    progressTrack: {
-      height: SIZES.quizTimerTrackHeight,
-      borderRadius: BORDER_RADIUS.round,
-      backgroundColor: colors.surfaceMuted,
-      overflow: 'hidden',
-    },
-    progressFill: {
-      height: '100%',
-      borderRadius: BORDER_RADIUS.round,
-      backgroundColor: colors.primary,
     },
     primaryButton: {
       minHeight: SIZES.primaryButtonHeight,

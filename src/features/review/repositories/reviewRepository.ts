@@ -1,54 +1,63 @@
 import { getDatabase } from '@/db/database';
-import type { AppDatabase } from '@/db/types';
-import { reviewSessionPlanSchema } from '@/features/review/schemas/reviewSchema';
+import type { AppDatabase, SqlParam } from '@/db/types';
 import type {
+  CardSchedule,
   ReviewAttempt,
-  ReviewResult,
-  ReviewSelectionCandidate,
-  ReviewSession,
-  ReviewSessionPlanItem,
+  ReviewCardState,
+  ScheduledCard,
 } from '@/features/review/types';
-type SessionRow = {
-  id: string;
-  started_at: string;
-  completed_at: string | null;
-  plan_json: string;
-};
 
-type SelectionRow = {
+type ScheduledCardRow = {
   vocabulary_id: string;
-  last_reviewed_at: string | null;
-  last_result: ReviewResult | null;
-  ever_reviewed: number;
+  state: ReviewCardState;
+  step_index: number;
+  interval_days: number;
+  ease_factor: number;
+  next_review_at: string;
+  attempt_count: number;
 };
 
-type AttemptRow = {
-  id: string;
-  session_id: string;
-  vocabulary_id: string;
-  result: ReviewResult;
-  review_direction: ReviewSessionPlanItem['reviewDirection'];
-  reviewed_at: string;
-};
+const SELECT_SCHEDULED_CARD = `
+  SELECT
+    r.vocabulary_id,
+    r.state,
+    r.step_index,
+    r.interval_days,
+    r.ease_factor,
+    r.next_review_at,
+    (
+      SELECT COUNT(*)
+      FROM review_attempt ra
+      WHERE ra.vocabulary_id = r.vocabulary_id
+    ) AS attempt_count
+  FROM vocabulary_review r
+  INNER JOIN vocabulary v
+    ON v.id = r.vocabulary_id`;
 
-function mapSessionRow(row: SessionRow): ReviewSession {
-  const plan = reviewSessionPlanSchema.parse(JSON.parse(row.plan_json));
-  return {
-    id: row.id,
-    startedAt: row.started_at,
-    completedAt: row.completed_at,
-    plan,
-  };
-}
+async function findScheduledCard(
+  db: AppDatabase,
+  clauses: string,
+  ...params: SqlParam[]
+): Promise<ScheduledCard | null> {
+  const row = await db.getFirstAsync<ScheduledCardRow>(
+    `${SELECT_SCHEDULED_CARD} ${clauses} LIMIT 1;`,
+    ...params,
+  );
 
-function mapAttemptRow(row: AttemptRow): ReviewAttempt {
+  if (!row) {
+    return null;
+  }
+
   return {
-    id: row.id,
-    sessionId: row.session_id,
     vocabularyId: row.vocabulary_id,
-    result: row.result,
-    reviewDirection: row.review_direction,
-    reviewedAt: row.reviewed_at,
+    attemptCount: row.attempt_count,
+    schedule: {
+      state: row.state,
+      stepIndex: row.step_index,
+      intervalDays: row.interval_days,
+      easeFactor: row.ease_factor,
+      dueAt: row.next_review_at,
+    },
   };
 }
 
@@ -58,124 +67,135 @@ export async function insertInitialReviewState(
 ): Promise<void> {
   const db = await getDatabase();
 
+  // The remaining columns default to a new, never-studied card.
   await db.runAsync(
-    `INSERT INTO vocabulary_review (
-      vocabulary_id,
-      review_level,
-      correct_count,
-      incorrect_count,
-      next_review_at
-    ) VALUES (?, 0, 0, 0, ?);`,
+    'INSERT INTO vocabulary_review (vocabulary_id, next_review_at) VALUES (?, ?);',
     vocabularyId,
     nextReviewAt,
   );
 }
 
-export async function findIncompleteReviewSession(
+export function findCardByVocabularyId(
   db: AppDatabase,
-): Promise<ReviewSession | null> {
-  const row = await db.getFirstAsync<SessionRow>(
-    `SELECT id, started_at, completed_at, plan_json
-     FROM review_session
-     WHERE completed_at IS NULL
-     ORDER BY datetime(started_at) DESC
-     LIMIT 1;`,
-  );
-
-  return row ? mapSessionRow(row) : null;
+  vocabularyId: string,
+): Promise<ScheduledCard | null> {
+  return findScheduledCard(db, 'WHERE r.vocabulary_id = ?', vocabularyId);
 }
 
-export async function findReviewSessionById(
+export function findNextLearningCard(
   db: AppDatabase,
-  sessionId: string,
-): Promise<ReviewSession | null> {
-  const row = await db.getFirstAsync<SessionRow>(
-    `SELECT id, started_at, completed_at, plan_json
-     FROM review_session
-     WHERE id = ?
-     LIMIT 1;`,
-    sessionId,
-  );
-
-  return row ? mapSessionRow(row) : null;
-}
-
-export async function insertReviewSession(
-  db: AppDatabase,
-  session: ReviewSession,
-): Promise<void> {
-  await db.runAsync(
-    `INSERT INTO review_session (
-      id,
-      started_at,
-      completed_at,
-      plan_json
-    ) VALUES (?, ?, ?, ?);`,
-    session.id,
-    session.startedAt,
-    session.completedAt,
-    JSON.stringify(session.plan),
+  dueBeforeIso: string,
+): Promise<ScheduledCard | null> {
+  return findScheduledCard(
+    db,
+    `WHERE r.state IN ('learning', 'relearning') AND r.next_review_at <= ?
+     ORDER BY r.next_review_at ASC`,
+    dueBeforeIso,
   );
 }
 
-export async function markReviewSessionCompleted(
+export function findNextReviewCard(
   db: AppDatabase,
-  sessionId: string,
-  completedAt: string,
-): Promise<void> {
-  await db.runAsync(
-    `UPDATE review_session
-     SET completed_at = ?
-     WHERE id = ?
-       AND completed_at IS NULL;`,
-    completedAt,
-    sessionId,
+  dueBeforeIso: string,
+): Promise<ScheduledCard | null> {
+  return findScheduledCard(
+    db,
+    `WHERE r.state = 'review' AND r.next_review_at <= ?
+     ORDER BY r.next_review_at ASC, v.created_at ASC`,
+    dueBeforeIso,
   );
 }
 
-export async function findAttemptsForSession(
+export function findNextNewCard(db: AppDatabase): Promise<ScheduledCard | null> {
+  return findScheduledCard(db, `WHERE r.state = 'new' ORDER BY v.created_at ASC, v.rowid ASC`);
+}
+
+export async function countCardsByState(
   db: AppDatabase,
-  sessionId: string,
-): Promise<ReviewAttempt[]> {
-  const rows = await db.getAllAsync<AttemptRow>(
+  input: { nowIso: string; learnAheadIso: string },
+): Promise<{ new: number; learning: number; review: number }> {
+  const row = await db.getFirstAsync<{ new: number; learning: number; review: number }>(
     `SELECT
-       id,
-       session_id,
-       vocabulary_id,
-       result,
-       review_direction,
-       reviewed_at
-     FROM review_attempt
-     WHERE session_id = ?
-     ORDER BY datetime(reviewed_at) ASC;`,
-    sessionId,
+       COALESCE(SUM(state = 'new'), 0) AS new,
+       COALESCE(SUM(state IN ('learning', 'relearning') AND next_review_at <= ?), 0) AS learning,
+       COALESCE(SUM(state = 'review' AND next_review_at <= ?), 0) AS review
+     FROM vocabulary_review;`,
+    input.learnAheadIso,
+    input.nowIso,
   );
 
-  return rows.map(mapAttemptRow);
+  return row ?? { new: 0, learning: 0, review: 0 };
+}
+
+/** Counts words whose first ever review happened at or after the given time. */
+export async function countWordsIntroducedSince(
+  db: AppDatabase,
+  sinceIso: string,
+): Promise<number> {
+  const row = await db.getFirstAsync<{ count: number }>(
+    `SELECT COUNT(*) AS count
+     FROM (
+       SELECT vocabulary_id
+       FROM review_attempt
+       GROUP BY vocabulary_id
+       HAVING MIN(reviewed_at) >= ?
+     );`,
+    sinceIso,
+  );
+
+  return row?.count ?? 0;
+}
+
+export async function findEarliestDueAt(db: AppDatabase): Promise<string | null> {
+  const row = await db.getFirstAsync<{ due_at: string | null }>(
+    `SELECT MIN(next_review_at) AS due_at
+     FROM vocabulary_review
+     WHERE state != 'new';`,
+  );
+
+  return row?.due_at ?? null;
+}
+
+export async function updateCardSchedule(
+  db: AppDatabase,
+  vocabularyId: string,
+  schedule: CardSchedule,
+): Promise<void> {
+  await db.runAsync(
+    `UPDATE vocabulary_review
+     SET state = ?,
+         step_index = ?,
+         interval_days = ?,
+         ease_factor = ?,
+         next_review_at = ?
+     WHERE vocabulary_id = ?;`,
+    schedule.state,
+    schedule.stepIndex,
+    schedule.intervalDays,
+    schedule.easeFactor,
+    schedule.dueAt,
+    vocabularyId,
+  );
 }
 
 export async function insertReviewAttempt(
   db: AppDatabase,
   attempt: ReviewAttempt,
-): Promise<{ inserted: boolean }> {
-  const result = await db.runAsync(
+): Promise<void> {
+  await db.runAsync(
     `INSERT INTO review_attempt (
       id,
-      session_id,
       vocabulary_id,
-      result,
+      rating,
       review_direction,
       reviewed_at
-    ) VALUES (?, ?, ?, ?, ?, ?);`,
+    ) VALUES (?, ?, ?, ?, ?);`,
     attempt.id,
-    attempt.sessionId,
     attempt.vocabularyId,
-    attempt.result,
+    attempt.rating,
     attempt.reviewDirection,
     attempt.reviewedAt,
   );
-
-  return { inserted: result.changes > 0 };
 }
 
 export async function countQuizEligibleVocabulary(db: AppDatabase): Promise<number> {
@@ -190,40 +210,4 @@ export async function countQuizEligibleVocabulary(db: AppDatabase): Promise<numb
   );
 
   return row?.count ?? 0;
-}
-
-export async function findReviewSelectionCandidates(
-  db: AppDatabase,
-): Promise<ReviewSelectionCandidate[]> {
-  const rows = await db.getAllAsync<SelectionRow>(
-    `SELECT
-       v.id AS vocabulary_id,
-       latest.reviewed_at AS last_reviewed_at,
-       latest.result AS last_result,
-       CASE WHEN latest.vocabulary_id IS NULL THEN 0 ELSE 1 END AS ever_reviewed
-     FROM vocabulary v
-     LEFT JOIN (
-       SELECT
-         ra.vocabulary_id,
-         ra.reviewed_at,
-         ra.result
-       FROM review_attempt ra
-       INNER JOIN (
-         SELECT vocabulary_id, MAX(datetime(reviewed_at)) AS max_reviewed_at
-         FROM review_attempt
-         GROUP BY vocabulary_id
-       ) grouped
-         ON grouped.vocabulary_id = ra.vocabulary_id
-        AND datetime(ra.reviewed_at) = grouped.max_reviewed_at
-     ) latest
-       ON latest.vocabulary_id = v.id
-     ORDER BY datetime(v.created_at) ASC;`,
-  );
-
-  return rows.map((row) => ({
-    vocabularyId: row.vocabulary_id,
-    lastReviewedAt: row.last_reviewed_at,
-    lastResult: row.last_result,
-    everReviewed: row.ever_reviewed !== 0,
-  }));
 }

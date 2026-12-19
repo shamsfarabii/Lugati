@@ -1,10 +1,6 @@
 export type ReviewErrorCode =
-  | 'session-not-found'
   | 'card-not-found'
-  | 'already-answered'
-  | 'invalid-submission'
-  | 'no-vocabulary'
-  | 'write-failed';
+  | 'invalid-submission';
 
 export class ReviewError extends Error {
   readonly code: ReviewErrorCode;

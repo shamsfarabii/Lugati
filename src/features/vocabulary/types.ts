@@ -1,4 +1,5 @@
 import type { PracticeSummary } from '@/features/quiz/types/quiz.types';
+import type { ReviewCounts } from '@/features/review/types';
 
 export type VocabularyExample = {
   sentence: string;
@@ -24,19 +25,12 @@ export type VocabularyInput = {
   imageUri?: string;
 };
 
-export type ReviewProgressSummary = {
-  sessionId: string;
-  completedCount: number;
-  totalCount: number;
-};
-
 export type HomeSummary = {
   totalWords: number;
   recentlyAdded: Vocabulary[];
   practice: PracticeSummary;
   review: {
-    canStart: boolean;
     quizEligibleCount: number;
-    activeProgress: ReviewProgressSummary | null;
+    counts: ReviewCounts;
   };
 };

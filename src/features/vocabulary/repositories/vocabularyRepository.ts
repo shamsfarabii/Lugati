@@ -294,7 +294,6 @@ async function clearVocabularyDependencies(
 
   if (scope.type === 'all') {
     await db.runAsync('DELETE FROM review_attempt;');
-    await db.runAsync('DELETE FROM review_session;');
     await db.runAsync('DELETE FROM vocabulary_stats;');
     await db.runAsync('DELETE FROM vocabulary_example;');
     await db.runAsync('DELETE FROM vocabulary_review;');
